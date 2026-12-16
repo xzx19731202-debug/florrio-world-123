@@ -125,7 +125,6 @@ void WorldInstance::recompute_player_stats(core::LifeId life) {
   double poo_reduction = 0;
   double health_multiplier = 1;
   result.heal_multiplier = talent.medic;
-  result.reload_multiplier = talent.reload;
   const auto* root = active_root(life);
   for (auto& slot : petal_slots_) {
     if (slot.owner_life != life || slot.kind == Petal::none || slot.copy_index > 0 ||
@@ -153,7 +152,7 @@ void WorldInstance::recompute_player_stats(core::LifeId life) {
       result.body_damage += buff.body_damage;
       result.damage_multiplier *= buff.damage_multiplier;
       if (slot.kind != Petal::golden_leaf) {
-        result.reload_multiplier *= buff.reload_multiplier;
+        result.petal_reload_multiplier *= buff.reload_multiplier;
       }
       result.armor += buff.armor;
       result.shield_conversion += buff.shield_conversion;
@@ -236,10 +235,11 @@ void WorldInstance::recompute_player_stats(core::LifeId life) {
         }
         break;
       case Petal::golden_leaf:
-        result.reload_multiplier *= std::max(0.0, 1.0 - rarity_attribute(rules, "reload_perc", 0));
+        result.petal_reload_multiplier *=
+            std::max(0.0, 1.0 - rarity_attribute(rules, "reload_perc", 0));
         break;
       case Petal::dead_leaf:
-        result.reload_multiplier *= 1.0 + rarity_attribute(rules, "reload_perc_inc", 0);
+        result.petal_reload_multiplier *= 1.0 + rarity_attribute(rules, "reload_perc_inc", 0);
         break;
       case Petal::cutter:
         result.body_damage += rarity_attribute(rules, "body_damage", 0);
@@ -281,6 +281,8 @@ void WorldInstance::recompute_player_stats(core::LifeId life) {
         break;
     }
   }
+  // The native tooltip applies Reload talents before reading the petal multiplier.
+  result.reload_multiplier = talent.reload * result.petal_reload_multiplier;
   result.speed_multiplier *= 1 + powder_speed;
   result.luck += clover_luck;
   result.aggro_multiplier *= std::max(0.0, 1.0 - poo_reduction);

@@ -538,6 +538,9 @@ std::vector<Bytes> world_entity_records(LogicalSession& state, const world::Worl
     }
     if (entity.kind == Kind::player) {
       records.push_back(wire::mana_delta(handle, entity.mana, entity.max_mana));
+      if (entity.petal_reload_multiplier != 1) {
+        records.push_back(wire::petal_reload_multiplier_delta(handle, entity.petal_reload_multiplier));
+      }
       records.push_back(wire::player_orbit_speed_delta(handle, entity.orbit_speed));
       records.push_back(wire::player_level_delta(handle, entity.level));
       records.push_back(wire::player_rarity_delta(handle, world::client_rarity(entity.rarity)));
@@ -706,6 +709,9 @@ std::vector<Bytes> world_delta_records(LogicalSession& state, PhaseDurations& ph
       continue;
     }
     if (entity.kind == world::EntityKind::player) {
+      if (last->petal_reload_multiplier != entity.petal_reload_multiplier) {
+        records.push_back(wire::petal_reload_multiplier_delta(handle, entity.petal_reload_multiplier));
+      }
       if (last->orbit_speed != entity.orbit_speed) {
         records.push_back(wire::player_orbit_speed_delta(handle, entity.orbit_speed));
       }

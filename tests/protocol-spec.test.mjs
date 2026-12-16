@@ -233,13 +233,14 @@ test('52618caec8c835bda88ce34c17aa6214ef3f7f84 rebuilds its own codec, fields an
   for (const name of Object.keys(spec.serverCommands))
     assert.deepEqual(spec.serverPayloads[name], server.serverPayloads[name], name);
   assert.deepEqual(spec.entityFields, {
-    ...entity.entityFields, mana: { id: 11, type: 'B' }, ...rotation.entityFields,
+    ...entity.entityFields, mana: { id: 11, type: 'B' }, petal_reload_multiplier: { id: 55, type: 'f' },
+    ...rotation.entityFields,
     ...social.entityFields,
   });
   assert.equal(components.buildHash, spec.buildHash);
   assert.deepEqual(spec.entityComponents, { ...Object.fromEntries(components.components
     .filter(({ name }) => name !== null).map(({ name, id }) => [name, id])), ...social.entityComponents });
-  assert.equal(Object.keys(spec.entityFields).length, 49 + Object.keys(social.entityFields).length);
+  assert.equal(Object.keys(spec.entityFields).length, 50 + Object.keys(social.entityFields).length);
   assert.equal(Object.keys(spec.entityComponents).length, 23);
   assert.deepEqual(spec.entityHeader, { xor_mask: 203, full: 1, arriving: 128,
     skip_component_list: 64, component_bitmask: 16, extended: 2 });

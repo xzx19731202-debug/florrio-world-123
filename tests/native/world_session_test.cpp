@@ -86,6 +86,7 @@ struct Client {
     std::uint32_t petal_owner{};
     std::uint32_t counter{};
     float x{}, y{}, radius{}, zoom{1}, orbit_speed{};
+    float petal_reload_multiplier{1};
     double world_time{};
     double monotonic_time{};
     std::uint32_t mob_type{}, petal_type{}, projectile_source{}, projectile_attachment{}, drop_count{};
@@ -230,6 +231,9 @@ struct Client {
           std::copy(bits.begin(), bits.end(), entity.talents.begin());
           break;
         }
+        case entity_field::petal_reload_multiplier:
+          entity.petal_reload_multiplier = reader.f32();
+          break;
         case entity_field::effect_flags: {
           const auto bytes = reader.take(2);
           entity.effect_flags = static_cast<std::uint16_t>(bytes[0] | (bytes[1] << 8u));
@@ -1468,6 +1472,49 @@ void web_flight_projection(const std::filesystem::path& path, w::Petal kind) {
               ground->second.render_layer == 2 && ground->second.style_flags == 8 &&
               std::abs(ground->second.radius - 200) < 1e-5,
           "Landed Ultra Web lost its native unfolding animation, ground component or flower source");
+}
+
+void golden_leaf_tooltip_projection(const std::filesystem::path& path) {
+  florr::store::Guests guests(path);
+  w::WorldInstance world(core::WorldInstanceId(39), garden(), 37, content_catalog());
+  app::Sessions sessions(guests, &world);
+  Client actor(sessions);
+  actor.identify();
+  actor.receipt(actor.tick);
+  actor.send(requests({{1, client_command::ready, {1}}}));
+  world.enqueue_fixture("empty");
+  advance(world, actor);
+  const auto account = actor.session.account();
+  const auto handle = static_cast<std::uint32_t>(actor.diagnostic().at("entityHandle").as_integer());
+  w::Loadout loadout{};
+  loadout[0] = {w::Petal::mjolnir, w::Rarity::unique};
+  loadout[1] = {w::Petal::golden_leaf, w::Rarity::eternal};
+  world.enqueue_talents(account, {32, 33, 34, 35, 36, 37, 38, 72, 93});
+  world.enqueue_loadout(account, loadout);
+  advance(world, actor);
+  const auto factor = actor.entities.at(handle).petal_reload_multiplier;
+  require(std::abs(factor - .775) < 1e-6 &&
+              std::abs(8 * .188116992 * factor - world.petal_states().front().reload_remaining - .05) < 1e-6,
+          "The hammer tooltip and actual reload must apply Golden Leaf and talents once each");
+
+  Client observer(sessions);
+  observer.identify();
+  observer.receipt(observer.tick);
+  observer.send(requests({{1, client_command::ready, {1}}}));
+  advance(world, observer);
+  require(std::ranges::any_of(observer.entities, [&](const auto& entry) {
+            return entry.second.player && entry.second.petal_reload_multiplier == factor;
+          }), "A new observer receives the flower's current petal reload factor");
+  loadout[2] = {w::Petal::mimic, w::Rarity::ultra};
+  world.enqueue_loadout(account, loadout);
+  advance(world, actor);
+  require(std::abs(actor.entities.at(handle).petal_reload_multiplier - .775 * .825) < 1e-6,
+          "The tooltip includes the Mimic's own Golden Leaf rarity");
+  loadout[1] = {};
+  world.enqueue_loadout(account, loadout);
+  advance(world, actor);
+  require(actor.entities.at(handle).petal_reload_multiplier == 1,
+          "Removing Golden Leaf clears the native tooltip modifier");
 }
 
 void magic_and_missile_projection(const std::filesystem::path& path) {
@@ -3274,6 +3321,7 @@ int main() {
     recorded_native_projection(temporary.path / "recorded-native.sqlite");
     web_flight_projection(temporary.path / "web-flight.sqlite", w::Petal::web);
     web_flight_projection(temporary.path / "electric-web-flight.sqlite", w::Petal::electric_web);
+    golden_leaf_tooltip_projection(temporary.path / "golden-leaf.sqlite");
     magic_and_missile_projection(temporary.path / "magic-missile.sqlite");
     ant_hole_overlap_layers(temporary.path / "ant-hole-layers.sqlite");
     dandelion_attachment_projection(temporary.path / "dandelion-attachment.sqlite");

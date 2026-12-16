@@ -537,6 +537,10 @@
       "id": 53,
       "type": "H"
     },
+    "petal_reload_multiplier": {
+      "id": 55,
+      "type": "f"
+    },
     "status_labels": {
       "id": 56,
       "type": "status_labels"

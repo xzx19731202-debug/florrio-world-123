@@ -58,6 +58,7 @@ std::optional<WorldEntityView> WorldInstance::view(core::EntityId id) const {
                                             : 0;
   const auto unrevivable = unrevivable_until_.find(value->owner);
   const auto unrevivable_duration = unrevivable_duration_.find(value->owner);
+  const auto stats = player ? stats_.find(body->life) : stats_.end();
   const bool bandage_effect = value->status.undead(elapsed_) ||
                               (!body->alive && value->status.undead_duration > 0);
   return WorldEntityView{
@@ -107,7 +108,7 @@ std::optional<WorldEntityView> WorldInstance::view(core::EntityId id) const {
       value->drop_count,
       player ? player_level(player->account) : 1,
       player && mana_.contains(body->life) ? mana_.at(body->life) : 0,
-      player ? player_stats(body->life).max_mana : 0,
+      stats != stats_.end() ? stats->second.max_mana : 0,
       static_cast<std::uint8_t>(value->kind == EntityKind::projectile &&
                                         value->petal == Petal::mecha_missile && value->homing
                                     ? 1
@@ -118,7 +119,8 @@ std::optional<WorldEntityView> WorldInstance::view(core::EntityId id) const {
       std::max(0.0, value->status.undead_until - elapsed_),
       value->status.undead_duration,
       unrevivable != unrevivable_until_.end() ? std::max(0.0, unrevivable->second - elapsed_) : 0,
-      unrevivable_duration != unrevivable_duration_.end() ? unrevivable_duration->second : 0};
+      unrevivable_duration != unrevivable_duration_.end() ? unrevivable_duration->second : 0,
+      stats != stats_.end() ? static_cast<float>(stats->second.petal_reload_multiplier) : 1.0f};
 }
 
 std::vector<PetalStateView> WorldInstance::petal_states() const {

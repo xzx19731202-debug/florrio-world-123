@@ -205,6 +205,14 @@ inline std::vector<std::uint8_t> entity_effect_flags_delta(std::uint32_t handle,
   return SparseEntity(handle).u16(protocol::entity_field::effect_flags, flags).finish();
 }
 
+// The followed flower's effects component supplies the native petal tooltip.
+inline std::vector<std::uint8_t> petal_reload_multiplier_delta(std::uint32_t handle, float factor) {
+  if (!handle || !std::isfinite(factor) || factor < 0) {
+    throw std::runtime_error("Invalid petal reload multiplier");
+  }
+  return SparseEntity(handle).f32(protocol::entity_field::petal_reload_multiplier, factor).finish();
+}
+
 struct TalentStatusLabel {
   std::uint8_t talent{};
   std::uint8_t progress{};

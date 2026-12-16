@@ -149,8 +149,8 @@ void WorldInstance::equip_slot(core::LifeId life, std::size_t index, const Loado
   for (unsigned copy = 0; copy < copies; ++copy) {
     auto slot = make_slot(life, index, item, copy, copies);
     if (swapped && !petal_definition(item.kind).passive) {
-      slot.start_reload(std::max(talent.swap_reload_seconds, slot.reload_seconds * talent.reload),
-                        /*swapped=*/true);
+      // The primary reload depends on the completed loadout, including Mimics.
+      slot.start_swap_reload(talent.swap_reload_seconds);
     } else if (mana_cost(slot) <= 0 && item.kind != Petal::mimic) {
       materialize_petal(slot);
     }
@@ -267,7 +267,7 @@ void WorldInstance::resolve_mimics(core::LifeId life) {
     const auto phase = original->phase;
     const auto remaining = original->reload_remaining;
     const auto duration = original->reload_duration;
-    const bool swapped = original->swapped_reload;
+    const bool swapped = original->reload_kind != PetalSlot::Reload::normal;
     const bool reconfigured = original->disabled || original->kind != Petal::mimic;
     std::vector<core::EntityId> removed;
     for (auto& slot : petal_slots_) {
@@ -289,16 +289,12 @@ void WorldInstance::resolve_mimics(core::LifeId life) {
       auto slot = make_slot(life, index, {kind, rarity}, copy, copies);
       slot.mimic = true;
       slot.phase = phase;
-      const double reload = slot.reload_seconds * player_stats(life).reload_multiplier;
       if (swapped) {
         // Carry over the elapsed part of the swap when Mimic changes form.
-        slot.start_reload(std::max(duration, reload), /*swapped=*/true);
-        slot.reload_remaining = std::max(remaining, reload);
+        slot.start_swap_reload(duration);
+        slot.reload_remaining = remaining;
       } else if (reconfigured) {
-        const double swap_reload = talent_stats(player->account).swap_reload_seconds;
-        slot.start_reload(std::max(swap_reload, reload), /*swapped=*/true);
-      } else {
-        slot.reload_duration = reload;
+        slot.start_swap_reload(talent_stats(player->account).swap_reload_seconds);
       }
       petal_slots_.push_back(std::move(slot));
     }

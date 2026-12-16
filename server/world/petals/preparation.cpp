@@ -83,6 +83,26 @@ void WorldInstance::disable_slot(PetalSlot& slot) {
   slot.healing_ready = false;
 }
 
+void WorldInstance::PetalSlot::advance_reload(double dt, double multiplier) {
+  const double primary = reload_seconds * multiplier;
+  if (reload_kind == Reload::pending_swap) {
+    // Stats now include every newly equipped Golden Leaf. A changing Mimic
+    // may also have part of a previous swap left to finish.
+    reload_duration = std::max(reload_duration, primary);
+    reload_remaining = std::max(reload_remaining, primary);
+    reload_kind = Reload::swap;
+  } else if (reload_remaining > 0) {
+    // Changing the loadout changes the rate, preserving the progress shown
+    // by the client. The minimum swap delay is independent of primary reload.
+    const double duration = std::max(reload_floor, primary);
+    if (duration != reload_duration) {
+      reload_remaining *= duration / reload_duration;
+      reload_duration = duration;
+    }
+  }
+  reload_remaining = std::max(0.0, reload_remaining - dt);
+}
+
 void WorldInstance::prepare_petals(PetalPass& pass, double dt) {
   std::map<core::LifeId, double> orbit_speeds;
   std::map<core::LifeId, double> cog_advances;
@@ -149,8 +169,7 @@ void WorldInstance::prepare_petals(PetalPass& pass, double dt) {
       // A re-enabled petal starts its complete recharge now. Time spent
       // disabled cannot finish either an existing reload or an ability delay.
       slot.disabled = false;
-      slot.start_reload(slot.reload_seconds * stats(slot.owner_life).reload_multiplier,
-                        slot.swapped_reload);
+      slot.start_reload(slot.reload_seconds * stats(slot.owner_life).reload_multiplier);
       continue;
     }
     const auto& behavior_value = petal_behavior(slot.kind);
@@ -208,7 +227,7 @@ void WorldInstance::prepare_petals(PetalPass& pass, double dt) {
         continue;
       }
       slot.placed = {};
-      slot.reload_remaining = std::max(0.0, slot.reload_remaining - dt);
+      slot.advance_reload(dt, life_stats.reload_multiplier);
       if (slot.reload_remaining > 1e-9) {
         continue;
       }

@@ -184,6 +184,7 @@ struct PlayerStats {
   double aggro_multiplier{1};
   double body_damage{};
   double damage_multiplier{1};
+  double petal_reload_multiplier{1};
   double reload_multiplier{1};
   double armor{};
   double shield_conversion{};

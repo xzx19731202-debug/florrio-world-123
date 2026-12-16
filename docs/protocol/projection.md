@@ -82,6 +82,7 @@ u8 radiusFlags, f32 radius, f32 x, f32 y, typed I parentHandle, u16 angle
 | view_zoom | 57 → 51 | f | view / 13 |
 | view_flags | 60 → 52 | B | view / 13 |
 | effect_flags | 79 → 53 | H | effects / 14 |
+| petal_reload_multiplier | — → 55 | f | effects / 14 |
 | status_labels | 81 → 56 | status_labels | effects / 14 |
 | name_metadata | 51 → 59 | string | name / 15 |
 | name | 52 → 58 | string | name / 15 |

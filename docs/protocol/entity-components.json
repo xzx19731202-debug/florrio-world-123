@@ -188,6 +188,7 @@
       "semanticStatus": "named",
       "members": [
         "effect_flags",
+        "petal_reload_multiplier",
         "status_labels"
       ],
       "previousBuildId": 21,

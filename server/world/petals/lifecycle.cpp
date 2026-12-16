@@ -92,7 +92,8 @@ core::EntityId WorldInstance::materialize_petal(PetalSlot& slot) {
     slot.entering_orbit = true;
   }
   slot.reload_remaining = 0;
-  slot.swapped_reload = false;
+  slot.reload_floor = 0;
+  slot.reload_kind = PetalSlot::Reload::normal;
   slot.healing_ready = true;
   slot.active_seconds = 0;
   slot.travel_distance = 0;

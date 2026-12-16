@@ -293,6 +293,8 @@ class WorldInstance {
   [[nodiscard]] const PetalRarityRules* definition_for_rarity(Petal kind, Rarity rarity) const;
 
   struct PetalSlot {
+    enum class Reload { normal, pending_swap, swap };
+
     core::LifeId owner_life;
     core::EntityId entity;
     std::size_t loadout_slot{20};
@@ -312,7 +314,8 @@ class WorldInstance {
     double reload_seconds{};
     double reload_remaining{};
     double reload_duration{};
-    bool swapped_reload{};
+    double reload_floor{};
+    Reload reload_kind{Reload::normal};
     // Forced recharge pauses continuous healing; ordinary breakage preserves it.
     bool healing_ready{};
     double active_seconds{};
@@ -331,13 +334,22 @@ class WorldInstance {
     bool disabled{};
     bool mimic{};
 
-    void start_reload(double duration, bool swapped = false) {
+    void start_reload(double duration) {
       reload_duration = duration;
       reload_remaining = duration;
-      swapped_reload = swapped;
+      reload_kind = Reload::normal;
+      reload_floor = 0;
       revive_target = {};
       revive_seconds = 0;
     }
+
+    void start_swap_reload(double minimum) {
+      start_reload(minimum);
+      reload_kind = Reload::pending_swap;
+      reload_floor = minimum;
+    }
+
+    void advance_reload(double dt, double multiplier);
   };
 
   [[nodiscard]] PetalSlot* active_root(core::LifeId life);

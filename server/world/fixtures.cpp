@@ -28,6 +28,53 @@ void WorldInstance::ensure_dev_fixture(core::Vec2 spawn) {
 }
 
 void WorldInstance::apply_fixture(std::string_view name) {
+  const auto populate_et = [this](core::Vec2 spawn, unsigned limit, bool refill) {
+    // Populate a 19200 x 9800 ET viewport. Run normal movement, animation
+    // and combat at catalog radii. Walls and the camera determine how many
+    // of these mobs are actually visible during a measurement.
+    constexpr Mob kinds[]{Mob::beetle, Mob::ladybug, Mob::ant_worker, Mob::bee,
+                          Mob::ant_soldier, Mob::spider, Mob::scorpion, Mob::ant_baby};
+    unsigned count = 0;
+    // A coprime stride visits every candidate once, across the viewport.
+    for (int i = 0; i < 17 * 33 && count < limit; ++i) {
+      const int cell = i * 137 % (17 * 33);
+      const int row = cell / 33 - 8;
+      const int col = cell % 33 - 16;
+      if (std::abs(col) <= 2 && std::abs(row) <= 2) continue;
+      const auto point = spawn + core::Vec2{col * 545.0 + (row % 2) * 120.0, row * 525.0};
+      const Mob kind = kinds[static_cast<unsigned>(row * 11 + col + 128) % std::size(kinds)];
+      const auto tier = count % 9 == 0 && mob_definition(kind).rarities[Rarity::super]
+                            ? Rarity::super
+                            : Rarity::ultra;
+      if (!mob_definition(kind).rarities[tier]) continue;
+      const double radius = sample_mob_radius(kind, tier);
+      if (map_->blocked(point, radius) || (refill && !position_available(point, radius))) {
+        continue;
+      }
+      spawn_mob_with_radius(kind, tier, point, radius);
+      ++count;
+    }
+  };
+  if (name == "et-refill") {
+    // During a long run, add a small wave without resetting live entities,
+    // equipment, damage, drops or camera state. Bound repeated requests.
+    if (!catalog_ || !fixture_spawned_) return;
+    unsigned mobs = 0;
+    for (const auto& [id, value] : profiles_) {
+      (void)id;
+      if (value.kind == EntityKind::mob) ++mobs;
+    }
+    if (mobs >= 320) return;
+    for (const auto& [account, player] : players_.records()) {
+      (void)account;
+      const auto* body = store_.find(player.body);
+      if (body && player.phase == sim::PlayerPhase::alive) {
+        populate_et(body->position, std::min(36u, 320u - mobs), true);
+        break;
+      }
+    }
+    return;
+  }
   if (name == "default") {
     ensure_dev_fixture(map_->spawn_point());
     return;
@@ -72,7 +119,19 @@ void WorldInstance::apply_fixture(std::string_view name) {
     }
     throw std::runtime_error("No clear developer fixture position");
   };
-  const auto spawn = fixture_point(map_->spawn_point());
+  auto spawn = fixture_point(map_->spawn_point());
+  if (name == "et-density") {
+    // Use the checkpoint selected by the browser benchmark, not the
+    // starting area. Keep the same camera, loadout and map tiles.
+    for (const auto& [account, player] : players_.records()) {
+      (void)account;
+      const auto* body = store_.find(player.body);
+      if (body && player.phase == sim::PlayerPhase::alive) {
+        spawn = fixture_point(body->position);
+        break;
+      }
+    }
+  }
   const bool dandelion = name == "recorded-dandelion" || name == "recorded-dandelion-death";
   unsigned player_index{};
   for (const auto& [account, player] : players_.records()) {
@@ -109,7 +168,17 @@ void WorldInstance::apply_fixture(std::string_view name) {
       }
     }
   };
-  if (name == "arena") {
+  if (name == "et-density" && catalog_) {
+    // Keep the benchmark in live combat for the whole run, even under
+    // sustained contact. Damage and hit effects still run normally.
+    for (const auto& [account, player] : players_.records()) {
+      (void)account;
+      if (auto* flower = profile(player.body); flower && player.phase == sim::PlayerPhase::alive) {
+        flower->status.shield = flower->status.shield_max = 1.0e10;
+      }
+    }
+    populate_et(spawn, 160, false);
+  } else if (name == "arena") {
     spawn_mob(Mob::rock, spawn + core::Vec2{160, 0}, 30, 60);
     spawn_mob(Mob::ladybug, spawn + core::Vec2{420, 140}, 30, 60);
   } else if (name == "flower-mobs") {

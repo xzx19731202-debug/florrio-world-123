@@ -332,6 +332,7 @@ struct WorldEntityView {
   double undead_duration{};
   double unrevivable_remaining{};
   double unrevivable_duration{};
+  float petal_reload_multiplier{1};
 };
 
 struct PetalStateView {

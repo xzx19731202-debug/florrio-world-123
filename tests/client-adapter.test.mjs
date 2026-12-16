@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import test from 'node:test';
 import { adaptClient, bridgeIds, buildHash } from '../tools/client/adapt.mjs';
+import { createCanvasCache } from '../tools/client/canvas-cache.mjs';
 import { discoveryResponse, routes } from '../tools/client/discovery.mjs';
 import { runtimeLayout } from '../tools/client/runtime-layout.mjs';
 
@@ -51,15 +52,229 @@ test('local frames suppress the Passkey reminder after account resets and heap g
   assert.equal(calls, 2);
 });
 
-test('only the frozen JS can produce an auditable network adaptation', () => {
+test('only the frozen JS can produce the audited network and Canvas bridges', () => {
   const { source, audit } = adaptClient();
-  assert.equal(audit.changes.length, 3);
+  assert.deepEqual(
+    audit.changes.map((edit) => edit.id),
+    [
+      'http-discovery-url',
+      'websocket-url-before-validation',
+      'startup-hostname',
+      'canvas-measure-dispatch',
+      'canvas-measure-import',
+      'canvas-text-metrics',
+      'canvas-text-width',
+      'canvas-batch-start',
+      'canvas-mob-cache',
+      'canvas-layer-offset',
+      'canvas-source-lifetime',
+      'canvas-mob-paths',
+      'canvas-item-pages',
+      'canvas-create-scope',
+      'canvas-create-end',
+      'canvas-image-scope',
+      'canvas-image-end',
+      'canvas-item-release',
+      'canvas-item-crop',
+      'canvas-small-surface',
+      'canvas-small-surface-fallback',
+      'canvas-small-recycle',
+      'canvas-empty-groups',
+      'canvas-mob-groups',
+      'canvas-loot-instances',
+      'canvas-particle-instances',
+      'canvas-full-health',
+      'canvas-label-replay',
+      'canvas-map-cells',
+      'canvas-fill-color',
+      'canvas-stroke-color',
+    ],
+  );
+  assert.equal(audit.wasm.changed, false);
+  assert.doesNotThrow(() => new vm.Script(source));
   assert.match(source, /new URL\(a\)\)\.hostname!=\s*\(new URL\(b.url\)\)\.hostname/);
   const original = readFileSync(
     new URL(`../reference/${buildHash.slice(0, 8)}/client.js`, import.meta.url),
   );
   original[0] ^= 1;
   assert.throws(() => adaptClient({ source: original }), /Unsupported client build/);
+});
+
+test('the display canvas keeps the native synchronized presentation for world and HUD', () => {
+  const { source } = adaptClient();
+  // The HUD is drawn after the world on the same canvas. Low-latency
+  // presentation can expose the intervening world-only frame.
+  assert.ok(source.includes('pc.getContext("2d",{alpha:!!Hg,willReadFrequently:!1})'));
+});
+
+test('native text imports read aligned doubles and preserve generic callbacks', () => {
+  const { source } = adaptClient();
+  const dispatch = source.slice(source.indexOf('function Sc('), source.indexOf('function fa('));
+  const P = new Uint8Array(64);
+  P.set([100, 105, 105, 0]);
+  const m = new Int32Array(P.buffer);
+  const la = new Float64Array(P.buffer);
+  la[2] = 13.625;
+  m[6] = 123;
+  m[7] = -5;
+  const Tc = {
+    4614591: () => false,
+    4614332: (...args) => args,
+    4614462: (size, a, b) => size + a + b,
+    42: (...args) => args,
+  };
+  const Sc = vm.runInNewContext(dispatch + ';Sc', { P, m, la, Tc, Rc: (sig, ptr) => [sig, ptr] });
+  assert.equal(Sc(4614591, 1, 0), false);
+  for (const ptr of [12, 16]) {
+    assert.deepEqual(Sc(4614332, 0, ptr), [13.625, 123, -5]);
+    assert.equal(Sc(4614462, 0, ptr), 131.625);
+    assert.deepEqual(Sc(42, 0, ptr), [0, ptr]);
+    assert.deepEqual(Sc(4614332, 1, ptr), [1, ptr]);
+  }
+});
+
+test('Canvas caches preserve native rounding, RGB and font-load invalidation', () => {
+  const fonts = new EventTarget();
+  const cache = createCanvasCache({ fonts });
+  const context = { measureText: (text) => ({ text, font: context.font }) };
+  assert.equal(cache.color(0, 15, 255), '#000FFF');
+  const first = cache.measure(context, 'Bee', 16);
+  assert.equal(first.font, '700 16px Game, Microsoft YaHei, sans-serif');
+  assert.equal(cache.measure(context, 'Bee', 16.0001), first);
+  assert.notEqual(cache.measure(context, 'Bee', 16.001), first);
+  fonts.dispatchEvent(new Event('loadingdone'));
+  assert.notEqual(cache.measure(context, 'Bee', 16), first);
+});
+
+// The frozen Hd stream uses little-endian numbers, unaligned offsets and
+// NUL-terminated UTF-8 strings. Include a non-zero heap and command offset.
+function labelStream(scale, tx, text = '蜜蜂', fill = text) {
+  const data = Buffer.alloc(512);
+  const start = 3;
+  let p = start;
+  const integer = (n) => {
+    p = data.writeUInt32LE(n, p);
+  };
+  const float = (n) => {
+    p = data.writeFloatLE(n, p);
+  };
+  const command = (op, id = 0) => {
+    data[p++] = op;
+    integer(id);
+  };
+  command(3);
+  command(42, 4);
+  float(16);
+  command(6);
+  [scale, 0, 0, scale, tx, 50].forEach(float);
+  command(42);
+  float(16);
+  command(45);
+  data[p++] = 1;
+  command(43);
+  data[p++] = 1;
+  command(42);
+  float(16);
+  command(33);
+  float(1.92);
+  command(22);
+  p += 3;
+  command(21);
+  data.fill(255, p, p + 3);
+  p += 3;
+  for (const [op, value] of [
+    [41, text],
+    [40, fill],
+  ]) {
+    command(op);
+    float(20);
+    float(17.2);
+    p += data.write(value, p) + 1;
+  }
+  command(14);
+  command(4);
+  const bytes = Buffer.concat([Buffer.alloc(31), data.subarray(0, p)]);
+  const view = new DataView(bytes.buffer, bytes.byteOffset + 31, p);
+  return { view, start, heap: new Uint8Array(bytes.buffer) };
+}
+
+test('zoom reuses native labels, respects viewport boundaries and preserves the cursor on fallback', () => {
+  const fonts = new EventTarget();
+  const tiles = [];
+  const draws = [];
+  const cache = createCanvasCache({
+    fonts,
+    createElement() {
+      const canvas = {
+        getContext: () => ({
+          measureText: () => ({
+            actualBoundingBoxLeft: 16,
+            actualBoundingBoxRight: 16,
+            actualBoundingBoxAscent: 13,
+            actualBoundingBoxDescent: 3,
+          }),
+          strokeText() {},
+          fillText(text) {
+            tiles.push(text);
+          },
+        }),
+      };
+      return canvas;
+    },
+  });
+  const ctx = {
+    canvas: { id: 'canvas', width: 800, height: 600 },
+    globalAlpha: 1,
+    globalCompositeOperation: 'source-over',
+    imageSmoothingEnabled: true,
+    save() {},
+    restore() {},
+    beginPath() {},
+    setTransform() {},
+    drawImage(image) {
+      draws.push(image);
+    },
+  };
+  const run = ({ view, start, heap }) =>
+    cache.label(view, start, heap, [ctx], 4, 16, (at, size) =>
+      new TextDecoder().decode(heap.subarray(at, at + size)),
+    );
+  for (const [scale, x] of [
+    [0.1, 20],
+    [0.3, 785],
+    [0.125, -500],
+  ]) {
+    const packet = labelStream(scale, x);
+    assert.equal(run(packet), packet.view.byteLength - packet.start);
+  }
+  assert.deepEqual(tiles, ['蜜蜂']);
+  assert.equal(draws.length, 2);
+  assert.equal(draws[0], draws[1]);
+  assert.equal(run(labelStream(1, 100)), 0);
+  assert.equal(run(labelStream(0.2, 100, 'Bee', 'Ant')), 0);
+  const short = labelStream(0.1, 10);
+  short.view = new DataView(short.view.buffer, short.view.byteOffset, short.view.byteLength - 1);
+  assert.equal(run(short), 0);
+  ctx.globalAlpha = 0.5;
+  assert.equal(run(labelStream(0.1, 100)), 0);
+  assert.equal(draws.length, 2);
+  ctx.globalAlpha = 1;
+  fonts.dispatchEvent(new Event('loadingdone'));
+  assert.ok(run(labelStream(0.2, 10)) > 0);
+  assert.notEqual(draws.at(-1), draws[0]);
+
+  // A burst of different labels in a single Hd buffer must fall back to
+  // native text, then resume caching on the next frame.
+  const packet = labelStream(0.1, 50, 'A');
+  for (let i = 0; i < 7; ++i) {
+    const next = labelStream(0.1, 50, String.fromCharCode(65 + i));
+    packet.heap.set(
+      next.heap.subarray(next.view.byteOffset, next.view.byteOffset + next.view.byteLength),
+      packet.view.byteOffset,
+    );
+    assert.equal(run(packet) > 0, i < 6);
+  }
+  assert.ok(run(labelStream(0.1, 50, 'G')) > 0);
 });
 
 test('IP pages use their own origin while only the startup hostname bridge is normalized', () => {

@@ -7,7 +7,7 @@
   "watSha256": "0361364933d2619569c106bb68c18b1e54d78359f4edbe75440b8b362d1535f5",
   "specification": "protocol/builds/52618cae.json",
   "evidence": "reference/52618cae/evidence/entity/projection-fields.json",
-  "scope": "48 named application fields; the minimal radius+transform full layout only. Mana is independently traced statically; the original runtime audit covers the preceding 47 fields. Other native branches remain unclaimed.",
+  "scope": "50 named application fields and the minimal radius+transform full layout. The original runtime audit covers 47 fields. Mana, orbit speed and the petal reload multiplier have separate consumer evidence.",
   "tagEncoding": {
     "kind": "positive delta XOR1 varuint",
     "xor": 1,
@@ -1001,6 +1001,26 @@
       "consumerEvidence": "Decoder destination independently executed in the original Wasm; semantic consumer details are recorded in the runtime audit where reviewed.",
       "decoderStatus": "original-runtime-proved",
       "runtimeEvidence": "reference/52618cae/evidence/entity/world-runtime-samples.json#all-47-sparse-fields-distinct-destinations"
+    },
+    {
+      "name": "petal_reload_multiplier",
+      "id": 55,
+      "wireType": "f",
+      "component": "effects",
+      "componentId": 14,
+      "source": {
+        "artifact": "reference/52618cae/client.wasm",
+        "reader": {
+          "function": 1568,
+          "lines": [35919, 35984]
+        },
+        "getter": 900,
+        "destinationOffset": 20,
+        "destinationBase": "component"
+      },
+      "confidence": "native-consumer-proved",
+      "consumerEvidence": "f2464 reads the followed entity's effects+20 into offset 444 and multiplies the talent-adjusted primary reload in seconds by it. f900 initializes the value to 1.",
+      "decoderStatus": "static-decoder-proved"
     },
     {
       "name": "status_labels",

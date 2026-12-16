@@ -752,6 +752,66 @@ void summoned_mob_deaths_do_not_roll_loot() {
   check(!world->drops().empty(), "wild mobs retain their normal environmental-death loot rolls");
 }
 
+void golden_leaf_recharge() {
+  auto world = make_world();
+  const auto account = player(*world).account;
+  const auto life = player(*world).life;
+  world->enqueue_talents(account, {93});  // Eternal Reload, no minimum swap delay.
+  w::Loadout loadout{};
+  loadout[0] = {w::Petal::basic, w::Rarity::common};
+  loadout[1] = {w::Petal::golden_leaf, w::Rarity::eternal};
+  world->enqueue_loadout(account, loadout);
+  world->step(.05);
+  constexpr double duration = 2.5 * .188116992 * .775;
+  const auto status = world->petal_slot_status(life);
+  for (const auto& slot : world->petal_states()) {
+    check(near(slot.reload_remaining, duration - .05) &&
+              near(status[slot.loadout_slot].recharge_progress, .05 / duration),
+          "Eternal Golden Leaf reduces the same swap for itself and an earlier slot");
+  }
+  steps(*world, 6);
+  check(std::ranges::none_of(world->petal_states(), [](const auto& slot) {
+          return slot.entity.valid();
+        }), "Golden Leaf and Basic are still recharging after 350 ms");
+  world->step(.05);
+  for (const auto& slot : world->petal_states()) {
+    auto* petal = world->profile(slot.entity);
+    check(petal != nullptr, "Golden Leaf and Basic return on the eighth 50 ms tick");
+    if (petal) petal->health = 0;
+  }
+  world->step(.05);
+  for (const auto& slot : world->petal_states()) {
+    check(near(slot.reload_remaining, duration),
+          "a broken Golden Leaf still reduces its own and other petals' primary reload");
+  }
+
+  auto stacked = make_world();
+  loadout[0] = {w::Petal::stinger, w::Rarity::common};
+  loadout[2] = {w::Petal::mimic, w::Rarity::ultra};
+  stacked->enqueue_loadout(account, loadout);
+  stacked->step(.05);
+  constexpr double stacked_duration = 10 * .775 * .825;
+  check(near(stacked->petal_states().front().reload_remaining, stacked_duration - .05),
+        "Mimic and Golden Leaf multiply at their respective rarities on the same swap");
+  check(near(stacked->petal_states()[1].reload_remaining, 2.5 - .05),
+        "Golden Leaf preserves the minimum swap delay");
+  steps(*stacked, 19);
+  loadout[1] = {};
+  loadout[2] = {};
+  loadout[5] = {w::Petal::golden_leaf, w::Rarity::eternal};
+  stacked->enqueue_loadout(account, loadout);
+  stacked->step(.05);
+  check(near(stacked->petal_slot_status(player(*stacked).life)[0].recharge_progress,
+             1 / stacked_duration + .05 / 10),
+        "moving Golden Leaf to reserve keeps earned progress and restores normal speed");
+  std::swap(loadout[1], loadout[5]);
+  stacked->enqueue_loadout(account, loadout);
+  stacked->step(.05);
+  check(near(stacked->petal_slot_status(player(*stacked).life)[0].recharge_progress,
+             1 / stacked_duration + .05 / 10 + .05 / 7.75),
+        "equipping Golden Leaf speeds up an ongoing reload without restarting it");
+}
+
 void leaf_rate_and_owner() {
   for (const auto rarity : {w::Rarity::common, w::Rarity::ultra}) {
     auto world = make_world();
@@ -2500,6 +2560,7 @@ int main() {
   removed_egg_copies_clear_their_hatchlings();
   psionic_disabling_clears_summons_without_hatching_shells();
   summoned_mob_deaths_do_not_roll_loot();
+  golden_leaf_recharge();
   leaf_rate_and_owner();
   amulet_heals_at_full_health();
   continuous_healing_requires_first_recharge();
