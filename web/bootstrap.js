@@ -14,6 +14,10 @@
     if (typeof policy.allowGuests !== 'boolean') {
       throw new Error('Account policy unavailable. Please reload to retry.');
     }
+    // A failed transfer leaves the canvas unusable. Consume the retry
+    // marker once so a later normal reload can try the game worker again.
+    const retryOnPage = window.history.state?.worldPage === true;
+    if (retryOnPage) window.history.replaceState(null, '', window.location.href);
     const url = new URL(window.location.href);
     const linked = url.searchParams.has('token');
     let token;
@@ -69,7 +73,14 @@
       }
     }
     const script = window.document.createElement('script');
-    script.src = '/client.js';
+    const separate =
+      !retryOnPage &&
+      window.Worker &&
+      window.MessageChannel &&
+      window.OffscreenCanvas &&
+      window.HTMLCanvasElement &&
+      window.HTMLCanvasElement.prototype.transferControlToOffscreen;
+    script.src = separate ? '/game-host.js' : '/client.js';
     script.onerror = () => fail(new Error('Client could not load. Please reload to retry.'));
     window.document.body.appendChild(script);
   }

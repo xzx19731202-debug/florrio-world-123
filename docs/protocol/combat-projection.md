@@ -21,6 +21,7 @@ A sparse record is `typed_u32(handle), u8(203), varuint(1), fields..., varuint(1
 | mob_descriptor / mob_flags / mob_state | 61 / 62 / 38 | descriptor / u8 / u8 |
 | effect_flags / web_flags | 53 / 60 | u16 / u8; mob_state38 belongs to component10, Web to component16 |
 | petal_reload_multiplier | 55 | f32 at effects+20. The native tooltip applies this factor after Reload talents. Removing the last modifier restores 1. |
+| petal_health_bonus | 57 | f32 at effects+408. The tooltip adds the sum of Dead Leaf bonuses to the Petal Health talent multiplier. Removing the last leaf restores 0. |
 | name / name_metadata | 58 / 59 | C strings; the HUD main name consumes component+12, metadata+24 |
 | loot_descriptor / loot_flags / loot_count | 34 / 33 / 35 | variant descriptor / u8 / varuint; count is not a collector handle |
 

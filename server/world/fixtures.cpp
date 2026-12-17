@@ -28,6 +28,25 @@ void WorldInstance::ensure_dev_fixture(core::Vec2 spawn) {
 }
 
 void WorldInstance::apply_fixture(std::string_view name) {
+  if (name == "et-density" && map_->map_id() == "sewers") {
+    // Exercise the live Ultra region. Keep its natural spawns, loot and
+    // running combat instead of replacing them with the desert fixture.
+    for (const auto& [account, player] : players_.records()) {
+      (void)account;
+      auto* body = store_.find(player.body);
+      auto* value = profile(player.body);
+      if (!body || !value || player.phase != sim::PlayerPhase::alive) continue;
+      for (int i = 0; i < 450; ++i) {
+        const core::Vec2 point{41500.0 + (i % 19) * 85.0, 6800.0 + (i / 19) * 80.0};
+        if (map_->blocked(point, 120)) continue;
+        body->position = point;
+        value->status.shield = value->status.shield_max = 1.0e10;
+        value->knockback = {};
+        break;
+      }
+    }
+    return;
+  }
   const auto populate_et = [this](core::Vec2 spawn, unsigned limit, bool refill) {
     // Populate a 19200 x 9800 ET viewport. Run normal movement, animation
     // and combat at catalog radii. Walls and the camera determine how many

@@ -71,6 +71,48 @@ function boot(
   return { done, window, scripts, storage, elements, events };
 }
 
+test('the root uses the game worker after verification regardless of old renderer options', async () => {
+  for (const [query, supported, expected] of [
+    ['', true, '/game-host.js'],
+    ['', false, '/client.js'],
+    ['renderer=direct&game=worker', true, '/game-host.js'],
+    ['renderer=direct&game=page', true, '/game-host.js'],
+    ['renderer=legacy&motion=0', true, '/game-host.js'],
+    ['renderer=scene', true, '/game-host.js'],
+    ['renderer=direct', false, '/client.js'],
+  ]) {
+    const runtime = boot('http://localhost:8490/?' + query + '&token=' + token);
+    Object.assign(runtime.window, {
+      Worker: class {},
+      OffscreenCanvas: class {},
+      MessageChannel: class {},
+      HTMLCanvasElement: { prototype: { transferControlToOffscreen: supported } },
+    });
+    await runtime.done;
+    assert.equal(runtime.scripts[0].src, expected);
+    assert.equal(runtime.scripts[0].tokenAtStartup, token);
+    assert.equal(
+      runtime.window.location.href,
+      'http://localhost:8490/' + (query ? '?' + query : ''),
+    );
+  }
+});
+
+test('an unsuccessful canvas transfer retries in the page without a legacy URL', async () => {
+  const runtime = boot('http://localhost:8490/');
+  Object.assign(runtime.window, {
+    Worker: class {},
+    MessageChannel: class {},
+    OffscreenCanvas: class {},
+    HTMLCanvasElement: { prototype: { transferControlToOffscreen() {} } },
+  });
+  runtime.window.history.state = { worldPage: true };
+  await runtime.done;
+  assert.equal(runtime.scripts[0].src, '/client.js');
+  assert.equal(runtime.window.location.href, 'http://localhost:8490/');
+  assert.ok(runtime.events.includes('history'));
+});
+
 test('a token link verifies and replaces an existing account before any client code starts', async () => {
   let release;
   let verifying;

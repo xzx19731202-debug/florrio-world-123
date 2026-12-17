@@ -130,6 +130,7 @@ export function createRetainedGrid(document, stats) {
       if (canvas.width !== width) canvas.width = width;
       if (canvas.height !== height) canvas.height = height;
       if (layer.isContextLost?.()) return 0;
+      canvas.hudVersion = (canvas.hudVersion || 0) + 1;
       layer.clearRect(0, 0, width, height);
       layer.globalAlpha = lastAlpha;
       layer.lineCap = ctx.lineCap;

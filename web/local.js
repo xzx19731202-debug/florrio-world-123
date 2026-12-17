@@ -23,8 +23,10 @@
   function discoveryStatus(value) {
     const status = window.document?.getElementById('local-network-status');
     if (!status) return;
-    status.textContent = value;
-    status.hidden = !value;
+    // Successful discovery can repeat while the notice is already hidden.
+    // Rewriting the reflected attribute still schedules a style update.
+    if (status.textContent !== value) status.textContent = value;
+    if (status.hidden !== !value) status.hidden = !value;
   }
   function observe(event) {
     const item = Object.freeze({ time: performance.now(), ...event });

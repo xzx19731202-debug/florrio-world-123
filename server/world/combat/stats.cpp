@@ -239,6 +239,7 @@ void WorldInstance::recompute_player_stats(core::LifeId life) {
             std::max(0.0, 1.0 - rarity_attribute(rules, "reload_perc", 0));
         break;
       case Petal::dead_leaf:
+        result.petal_health_bonus += rarity_attribute(rules, "petal_health_bonus", 0);
         result.petal_reload_multiplier *= 1.0 + rarity_attribute(rules, "reload_perc_inc", 0);
         break;
       case Petal::cutter:
@@ -290,7 +291,21 @@ void WorldInstance::recompute_player_stats(core::LifeId life) {
   result.evasion = std::clamp(result.evasion, 0.0, std::nextafter(1.0, 0.0));
   result.collision_resistance = std::clamp(result.collision_resistance, 0.0, 0.95);
   result.poison_resistance = std::clamp(result.poison_resistance, 0.0, 1.0);
-  stats_[life] = result;
+  auto& previous = stats(life);
+  if (previous.petal_health_bonus != result.petal_health_bonus) {
+    // Dead Leaves add a fraction of base durability alongside the talent.
+    // Preserve damage when an equipped leaf changes, including mid-orbit.
+    const double multiplier = talent.petal_health + result.petal_health_bonus;
+    for (const auto& slot : petal_slots_) {
+      if (slot.owner_life != life || !slot.entity.valid()) continue;
+      if (auto* petal = profile(slot.entity); petal && petal->max_health > 0) {
+        const double fraction = petal->health / petal->max_health;
+        petal->max_health = slot.health * multiplier;
+        petal->health = fraction * petal->max_health;
+      }
+    }
+  }
+  previous = result;
   if (const auto* player = players_.find_life(life)) {
     if (auto* value = profile(player->body)) {
       value->armor = result.armor;

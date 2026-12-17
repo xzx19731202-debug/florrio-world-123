@@ -4,10 +4,14 @@ import { observeNativeUi } from './native-ui.mjs';
 export const defaultBrowser =
   process.env.WORLD_BROWSER || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
 
-export async function launchBrowser(executablePath = defaultBrowser, { allowedHosts = [] } = {}) {
+export async function launchBrowser(
+  executablePath = defaultBrowser,
+  { allowedHosts = [], headless = true } = {},
+) {
   const hosts = new Set(['localhost', '127.0.0.1', '::1', ...allowedHosts]);
   return chromium.launch({
     executablePath,
+    headless,
     args: [
       '--no-proxy-server',
       '--host-resolver-rules=MAP * ~NOTFOUND, ' +
@@ -18,6 +22,9 @@ export async function launchBrowser(executablePath = defaultBrowser, { allowedHo
 
 // Observation only: every byte is copied before returning to the original bridge.
 export function installObserver() {
+  // These protocol probes inspect Module.HEAPU8 and hook the page's
+  // WebSocket constructor. Use the current engine's in-page fallback.
+  if (location.pathname === '/') history.replaceState({ worldPage: true }, '');
   const started = performance.now();
   const state = (window.__worldProbe = {
     events: [],

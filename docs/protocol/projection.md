@@ -2,7 +2,7 @@
 
 本文适用于 2026-12-07 17:54:39（Asia/Shanghai）抓取的 build `52618caec8c835bda88ce34c17aa6214ef3f7f84`。官方发布日期未知；抓取时站点首页返回 Cloudflare 403 challenge，未证明该 build 仍在线。唯一版本参数源为 `protocol/builds/52618cae.json`，服务端通过语义 helper 编码，录像逐连接选择原 build。上一版文档保存在 `reference/52618cae/evidence/client-update/baseline-docs/`。
 
-原世界消费者为 `f1568`，组件安装器为 `f2372`。[字段审计](../../reference/52618cae/evidence/entity/projection-fields.json)、[组件安装器](../../reference/52618cae/evidence/entity/component-inventory.json)记录原分支行号与归一化哈希。本地支持47项已命名 sparse 字段和 minimal radius+transform full；其他复合 full 明确拒绝。
+原世界消费者为 `f1568`，组件安装器为 `f2372`。[字段审计](../../reference/52618cae/evidence/entity/projection-fields.json)、[组件安装器](../../reference/52618cae/evidence/entity/component-inventory.json)记录原分支行号与归一化哈希。[字段字典](projection-fields.json)列出了本地支持的 51 项常规 sparse 字段。full 仅支持 minimal radius+transform。
 
 ## 世界帧边界
 
@@ -84,6 +84,7 @@ u8 radiusFlags, f32 radius, f32 x, f32 y, typed I parentHandle, u16 angle
 | effect_flags | 79 → 53 | H | effects / 14 |
 | petal_reload_multiplier | — → 55 | f | effects / 14 |
 | status_labels | 81 → 56 | status_labels | effects / 14 |
+| petal_health_bonus | — → 57 | f | effects / 14 |
 | name_metadata | 51 → 59 | string | name / 15 |
 | name | 52 → 58 | string | name / 15 |
 | mob_state | 44 → 38 | B | mob_state / 10 |

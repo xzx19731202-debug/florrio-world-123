@@ -327,6 +327,21 @@ test('World resource host and native socket boundaries', { timeout: 30000 }, asy
     });
     const host = await startWorldHost({ database: path.join(directory, 'production.sqlite') });
     hosts.push(host);
+    await t.test('all runtime URLs share one direct module and cache identity', async () => {
+      const { sha256, bytes } = host.adaptation.directRenderer;
+      assert.equal(host.adaptation.sceneRenderer, undefined);
+      assert.equal(host.adaptation.plateRenderer, undefined);
+      const wasm = await fetch(host.url + 'client.wasm');
+      assert.equal(wasm.headers.get('etag'), '"' + sha256 + '"');
+      assert.equal(Number(wasm.headers.get('content-length')), bytes);
+      assert.equal(createHash('sha256').update(Buffer.from(await wasm.arrayBuffer())).digest('hex'), sha256);
+      for (const query of ['?direct=1', '?scene=1', '?plates=1']) {
+        const res = await fetch(host.url + 'client.wasm' + query, {
+          headers: { 'If-None-Match': wasm.headers.get('etag') },
+        });
+        assert.equal(res.status, 304);
+      }
+    });
     await t.test('simulation and publishing default to 30 ms', () => {
       const startup = JSON.parse(
         host.nativeLog.split('\n').find((line) => line.startsWith('{"event":"startup"')),

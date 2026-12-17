@@ -812,6 +812,51 @@ void golden_leaf_recharge() {
         "equipping Golden Leaf speeds up an ongoing reload without restarting it");
 }
 
+void dead_leaf_durability() {
+  w::Loadout loadout{};
+  loadout[0] = {w::Petal::basic, w::Rarity::common};
+  loadout[1] = {w::Petal::dead_leaf, w::Rarity::eternal};
+  auto world = make_world(loadout);
+  const auto account = player(*world).account;
+  const auto life = player(*world).life;
+  const auto slots = world->petal_states();
+  const auto basic = slots.at(0).entity;
+  const auto leaf = slots.at(1).entity;
+  check(near(world->profile(basic)->max_health, 16) &&
+            near(world->profile(leaf)->max_health / 78732, 1.6) &&
+            near(world->player_stats(life).reload_multiplier, 1.05),
+        "Eternal Dead Leaf boosts all equipped petals, including itself, and slows reloads");
+
+  world->profile(basic)->health *= .25;
+  std::swap(loadout[1], loadout[6]);
+  world->enqueue_loadout(account, loadout);
+  world->step(.05);
+  check(near(world->profile(basic)->max_health, 10) && near(world->profile(basic)->health, 2.5),
+        "moving Dead Leaf to reserve removes the bonus without healing a damaged petal");
+  std::swap(loadout[1], loadout[6]);
+  loadout[2] = {w::Petal::mimic, w::Rarity::ultra};
+  world->enqueue_loadout(account, loadout);
+  world->step(.05);
+  check(near(world->profile(basic)->max_health, 19) && near(world->profile(basic)->health, 4.75) &&
+            near(world->player_stats(life).reload_multiplier, 1.05 * 1.05),
+        "Mimic adds its own Dead Leaf bonus immediately and preserves the health fraction");
+  world->profile(basic)->health = 0;
+  world->step(.05);
+  steps(*world, 56);
+  const auto renewed = world->petal_states().front().entity;
+  check(renewed != basic && world->profile(renewed) && near(world->profile(renewed)->health, 19),
+        "a broken petal recharges with the full stacked Dead Leaf bonus");
+
+  world->enqueue_talents(account, {100});
+  loadout[2] = {w::Petal::dead_leaf, w::Rarity::mythic};
+  world->enqueue_loadout(account, loadout);
+  steps(*world, 60);
+  const auto* boosted = world->profile(world->petal_states().front().entity);
+  check(boosted && near(boosted->max_health, 10 * (1.15 + .6 + .15)) &&
+            near(boosted->health, boosted->max_health),
+        "two Dead Leaves add to the Petal Health talent without compounding");
+}
+
 void leaf_rate_and_owner() {
   for (const auto rarity : {w::Rarity::common, w::Rarity::ultra}) {
     auto world = make_world();
@@ -2561,6 +2606,7 @@ int main() {
   psionic_disabling_clears_summons_without_hatching_shells();
   summoned_mob_deaths_do_not_roll_loot();
   golden_leaf_recharge();
+  dead_leaf_durability();
   leaf_rate_and_owner();
   amulet_heals_at_full_health();
   continuous_healing_requires_first_recharge();

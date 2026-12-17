@@ -17,9 +17,9 @@
       :root { --sat: env(safe-area-inset-top); --sar: env(safe-area-inset-right); --sab: env(safe-area-inset-bottom); --sal: env(safe-area-inset-left); }
       html,body,#canvas { border:0; margin:0; padding:0; overflow:hidden; }
       body { background:#181818; position:fixed; width:100%; height:100%; }
-      #canvas,#canvasOverlay { position:fixed; inset:0; width:100%; height:100%; width:100dvw; height:100dvh; }
-      #canvasOverlay { pointer-events:none; }
-      #canvas[data-fake-landscape="true"],#textInputContainer[data-fake-landscape="true"] { width:100dvh; height:100dvw; transform:translate(100dvw,0) rotate(90deg); transform-origin:left top; }
+      #canvas,#canvasOverlay,.world-layer { position:fixed; inset:0; width:100%; height:100%; width:100dvw; height:100dvh; }
+      #canvasOverlay,.world-layer { pointer-events:none; }
+      .world-layer[data-fake-landscape="true"],#canvas[data-fake-landscape="true"],#textInputContainer[data-fake-landscape="true"] { width:100dvh; height:100dvw; transform:translate(100dvw,0) rotate(90deg); transform-origin:left top; }
       #textInputContainer { position:fixed; pointer-events:none; }
       .textInput { background:transparent; font-family:Game,'Microsoft YaHei',sans-serif; font-weight:700; padding:0; border:0; outline:none; pointer-events:all; }
       #status-container { color:white; position:fixed; top:50%; left:50%; transform:translate(-50%,-50%); font:700 32px sans-serif; text-align:center; }
@@ -43,7 +43,7 @@
     <div id="textInputContainer"></div>
     <div id="local-network-status" role="status" hidden></div>
     <script>
-      // This shell is ours. The separate client.js and client.wasm are unmodified.
+      // The local host serves rendering adapters without editing the archived files.
       window.cp6 = {};
       window.Module = {
         canvas: document.getElementById('canvas'),

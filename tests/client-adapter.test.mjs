@@ -3,6 +3,8 @@ import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import test from 'node:test';
 import { adaptClient, bridgeIds, buildHash } from '../tools/client/adapt.mjs';
+import { createWorldLabels } from '../tools/client/world-labels.mjs';
+import { deriveDirectRenderer } from '../tools/client/direct-wasm.mjs';
 import { createCanvasCache } from '../tools/client/canvas-cache.mjs';
 import { discoveryResponse, routes } from '../tools/client/discovery.mjs';
 import { runtimeLayout } from '../tools/client/runtime-layout.mjs';
@@ -52,6 +54,116 @@ test('local frames suppress the Passkey reminder after account resets and heap g
   assert.equal(calls, 2);
 });
 
+test('Canvas command groups preserve cursor, nested replay, offsets and fallback errors', () => {
+  const edit = adaptClient().audit.changes.find((item) => item.id === 'canvas-command-groups');
+  const bytes = Buffer.alloc(256);
+  let cursor = 7;
+  function op(code) {
+    bytes[cursor++] = code;
+    cursor += 4; // zero context or path ID
+  }
+  function numbers(...values) {
+    for (const value of values) cursor = bytes.writeFloatLE(value, cursor);
+  }
+  op(2);
+  bytes[cursor++] = 1;
+  op(3);
+  op(6);
+  numbers(2, 0, 0, 2, 25, 40);
+  op(21);
+  bytes.set([16, 32, 64], cursor);
+  cursor += 3;
+  op(8);
+  op(34);
+  cursor += 4;
+  numbers(4, 5);
+  op(43);
+  bytes[cursor++] = 1;
+  op(50);
+  bytes[cursor++] = 2;
+  op(40);
+  numbers(7, 9);
+  bytes.set([65, 66, 0], cursor);
+  cursor += 3;
+  op(41);
+  numbers(-1.25, 4.5);
+  cursor += bytes.write('蝎子\0', cursor);
+  op(61);
+  op(63);
+  numbers(12, 14);
+  op(253);
+  op(254);
+  cursor += 11;
+  op(4);
+  function run(source) {
+    const log = [];
+    const ctx = {
+      canvas: { width: 40 },
+      save: () => log.push('save'),
+      restore: () => log.push('restore'),
+      setTransform: (...matrix) => log.push(matrix),
+      fill() {
+        log.push(this.fillStyle);
+        decode(0, 5, 0, 0, Uint8Array.of(9, 0, 0, 0, 0));
+      },
+      stroke: () => log.push('stroke'),
+      drawImage: (image, x, y) => log.push([image.width, x, y]),
+      fillText: (...args) => log.push(args),
+      strokeText: (...args) => log.push(args),
+    };
+    const decode = vm.runInNewContext(source + ';worldDecode', {
+      x: [ctx],
+      k: {},
+      ma: [],
+      Path2D: class {
+        moveTo(x, y) {
+          log.push([x, y]);
+        }
+      },
+      worldDirect: { combine: () => false, invalidate() {}, pathData() {} },
+      worldHotbar: null,
+      worldSprites: { enabled: false },
+      worldPlay() {},
+      worldScene: { run: () => (log.push('loot'), 5) },
+      worldMobs: { invalidate() {}, append: () => 0 },
+      worldTerrain: { invalidate() {} },
+      worldPlates: {},
+      worldCanvasCache: {
+        color: (...rgb) => rgb.join(','),
+        plateRun: () => (log.push('plate'), 16),
+      },
+      Th: () => 'test',
+    });
+    decode(7, cursor - 7, 5, 10, new Uint8Array(bytes), (i, n) => bytes.toString('utf8', i, i + n));
+    assert.throws(
+      () => decode(0, 6, 0, 0, Uint8Array.of(4, 0, 0, 0, 0, 255)),
+      /Bad cmd 255, last cmd: 4/,
+    );
+    return [log, ctx.direction, ctx.textAlign, ctx.globalCompositeOperation];
+  }
+  const actual = run(edit.after);
+  assert.deepEqual(actual, run(edit.before));
+  assert.deepEqual(actual, [
+    [
+      'save',
+      [2, 0, 0, 2, 20, 30],
+      '16,32,64',
+      'stroke',
+      [40, 4, 5],
+      ['AB', 7, 9],
+      ['蝎子', -1.25, 4.5],
+      [12, 14],
+      'loot',
+      'plate',
+      'restore',
+      'restore',
+    ],
+    'ltr',
+    'center',
+    'source-atop',
+  ]);
+});
+
 test('only the frozen JS can produce the audited network and Canvas bridges', () => {
   const { source, audit } = adaptClient();
   assert.deepEqual(
@@ -59,13 +171,19 @@ test('only the frozen JS can produce the audited network and Canvas bridges', ()
     [
       'http-discovery-url',
       'websocket-url-before-validation',
+      'websocket-release-input',
       'startup-hostname',
       'canvas-measure-dispatch',
       'canvas-measure-import',
+      'canvas-world-labels',
+      'canvas-label-frame',
       'canvas-text-metrics',
+      'canvas-text-bounds',
       'canvas-text-width',
+      'direct-refresh',
       'canvas-batch-start',
       'canvas-mob-cache',
+      'canvas-short-clip',
       'canvas-layer-offset',
       'canvas-source-lifetime',
       'canvas-mob-paths',
@@ -75,6 +193,8 @@ test('only the frozen JS can produce the audited network and Canvas bridges', ()
       'canvas-image-scope',
       'canvas-image-end',
       'canvas-item-release',
+      'canvas-direct-display',
+      'canvas-transition-fill',
       'canvas-item-crop',
       'canvas-small-surface',
       'canvas-small-surface-fallback',
@@ -83,11 +203,14 @@ test('only the frozen JS can produce the audited network and Canvas bridges', ()
       'canvas-mob-groups',
       'canvas-loot-instances',
       'canvas-particle-instances',
+      'canvas-path-construction',
+      'canvas-path-fades',
       'canvas-full-health',
       'canvas-label-replay',
       'canvas-map-cells',
       'canvas-fill-color',
       'canvas-stroke-color',
+      'canvas-command-groups',
     ],
   );
   assert.equal(audit.wasm.changed, false);
@@ -100,8 +223,25 @@ test('only the frozen JS can produce the audited network and Canvas bridges', ()
   assert.throws(() => adaptClient({ source: original }), /Unsupported client build/);
 });
 
+test('the local client always requests one direct module derived from the pinned archive', () => {
+  const bytes = readFileSync(new URL('../reference/52618cae/client.wasm', import.meta.url));
+  const original = Buffer.from(bytes);
+  const derived = deriveDirectRenderer(bytes);
+  assert.ok(WebAssembly.validate(derived));
+  assert.ok(derived.length > original.length);
+  assert.ok(original.equals(bytes));
+  const source = adaptClient().source;
+  assert.ok(source.includes('var oa="client.wasm";'));
+  assert.doesNotMatch(source, /client\.wasm\?|searchParams\.get\(['"]renderer/);
+  bytes[1239091] ^= 1;
+  assert.throws(() => deriveDirectRenderer(bytes), /Unsupported plate renderer/);
+});
+
 test('the display canvas keeps the native synchronized presentation for world and HUD', () => {
   const { source } = adaptClient();
+  // The HUD starts at 1x1 before resize. Only texture handles may
+  // acquire a surface marked as a small item by the label decoder.
+  assert.ok(source.includes('G>4&&worldSprites.acquire(I,S,B)'));
   // The HUD is drawn after the world on the same canvas. Low-latency
   // presentation can expose the intervening world-only frame.
   assert.ok(source.includes('pc.getContext("2d",{alpha:!!Hg,willReadFrequently:!1})'));
@@ -309,6 +449,37 @@ test('IP pages use their own origin while only the startup hostname bridge is no
   assert.throws(() => environment('file:///tmp/index.html'), /requires HTTP or HTTPS/);
 });
 
+test('discovery writes to the status element only on retry and recovery transitions', () => {
+  const { window } = environment();
+  const writes = [];
+  const status = new Proxy(
+    { hidden: true, textContent: '' },
+    {
+      set(target, key, value) {
+        writes.push(key);
+        return Reflect.set(target, key, value);
+      },
+    },
+  );
+  window.document = { getElementById: (id) => (id === 'local-network-status' ? status : null) };
+  const adapter = window.__worldLocal;
+  const connect = () => adapter.socket('ws://127.0.0.1:443/');
+  const discover = () => adapter.http('https://api.n.m28.io/server/world-map-0');
+  connect();
+  discover();
+  assert.deepEqual(writes, []);
+  discover();
+  discover();
+  assert.deepEqual(writes, ['textContent', 'hidden']);
+  assert.equal(status.hidden, false);
+  assert.match(status.textContent, /Retrying discovery/);
+  connect();
+  connect();
+  assert.deepEqual(writes, ['textContent', 'hidden', 'textContent', 'hidden']);
+  assert.equal(status.hidden, true);
+  assert.equal(status.textContent, '');
+});
+
 test('discovery rewrites retain region/version input and never proxy unrelated APIs', () => {
   const { window, events } = environment();
   const adapter = window.__worldLocal;
@@ -408,6 +579,18 @@ test('the actual adapted socket bridge retains hostname validation and message q
     ],
   );
   assert.equal(signals, 2);
+  // A private worker can retire the input only once the queue owns a copy.
+  const payload = new Uint8Array([42, 3, 6, 7]);
+  document.releaseSocketInput = (buffer) => {
+    assert.equal(signals, 3);
+    assert.equal(buffer, payload.buffer);
+    assert.deepEqual([...buffers.subarray(8, 12)], [...payload]);
+    assert.deepEqual(Array.from(socket.zh.at(-1)), [1, 8, 4]);
+    structuredClone(buffer, { transfer: [buffer] });
+  };
+  socket.onmessage({ data: payload.buffer });
+  assert.equal(payload.byteLength, 0);
+  assert.deepEqual([...buffers.subarray(8, 12)], [42, 3, 6, 7]);
 });
 
 test('local routes preserve comma groups and fail closed for unimplemented worlds and invitations', () => {
@@ -430,4 +613,141 @@ test('local routes preserve comma groups and fail closed for unimplemented world
     'world-latency',
   );
   assert.equal(discoveryResponse('/world/discovery/endpoint/florrio-map-0-blue/findEach/'), null);
+});
+
+function labelFixture() {
+  const runtime = {},
+    stats = {},
+    funcs = new Map(),
+    calls = [];
+  const grow = () => {
+    const old = runtime.HEAPU8;
+    const raw = new ArrayBuffer((old?.length ?? 4500000) + 4096);
+    runtime.HEAPU32 = new Uint32Array(raw);
+    runtime.HEAPU16 = new Uint16Array(raw);
+    runtime.HEAPU8 = new Uint8Array(raw);
+    if (old) runtime.HEAPU8.set(old);
+  };
+  grow();
+  const { HEAPU32: words } = runtime;
+  words[4428420 >>> 2] = 2644;
+  words[4428432 >>> 2] = 2647;
+  words[16] = 128;
+  words[(128 + 4) >>> 2] = 256;
+  words[(128 + 8) >>> 2] = 512;
+  const table = { length: 2700, get: (i) => funcs.get(i), set: (i, value) => funcs.set(i, value) };
+  const names = { 2644: '苍蝇', 2647: 'Extraordinary' };
+  for (const [index, dest] of [
+    [2644, 304],
+    [2647, 656],
+  ]) {
+    funcs.set(index, () => {
+      calls.push(index);
+      if (calls.length === 1) grow();
+      const text = Buffer.from(names[index]);
+      const bytes = runtime.HEAPU8;
+      if (text.length <= 10) {
+        bytes.set(text, dest);
+        bytes[dest + 11] = text.length;
+      } else {
+        bytes.set(text, 1024);
+        bytes[dest + 11] = 128;
+        runtime.HEAPU32[dest >>> 2] = 1024;
+        runtime.HEAPU32[(dest + 4) >>> 2] = text.length;
+      }
+    });
+  }
+  return { runtime, stats, table, calls, names };
+}
+
+test('native label reuse validates translated bytes, keys, heap growth and the frame boundary', () => {
+  const { runtime, table, calls, names, stats } = labelFixture();
+  const cache = createWorldLabels(runtime, stats, true);
+  cache.install(table);
+  cache.install(table);
+  assert.equal(stats.labelCache, true);
+  const name = table.get(2644),
+    rarity = table.get(2647);
+  const render = () => {
+    name(64, 80);
+    rarity(64, 80);
+  };
+  cache.begin();
+  render();
+  render();
+  assert.deepEqual(calls, [2644, 2647]);
+  assert.equal(stats.labelHits, 2);
+  runtime.HEAPU8[305] ^= 1;
+  runtime.HEAPU8[1028] ^= 1;
+  render();
+  assert.equal(calls.length, 4);
+  runtime.HEAPU16[40] = 19;
+  render();
+  assert.equal(calls.length, 6);
+  cache.end();
+  render();
+  assert.equal(calls.length, 8);
+  names[2644] = 'Fly';
+  cache.begin();
+  render();
+  render();
+  assert.equal(calls.length, 10);
+  assert.equal(stats.labelHits, 4);
+  assert.equal(stats.labelFormats, 8);
+  assert.equal(Buffer.from(runtime.HEAPU8.slice(304, 307)).toString(), 'Fly');
+  cache.end();
+});
+
+test('native formatters are retained on build mismatch, unsupported tables and legacy renderer', () => {
+  for (const mode of ['legacy', 'changed', 'rejected']) {
+    const { runtime, stats, table } = labelFixture();
+    const name = table.get(2644),
+      rarity = table.get(2647);
+    if (mode === 'changed') runtime.HEAPU32[4428420 >>> 2] = 2000;
+    if (mode === 'rejected') {
+      const assign = table.set;
+      table.set = (index, f) => {
+        if (index === 2647) throw new TypeError('unavailable');
+        assign(index, f);
+      };
+    }
+    createWorldLabels(runtime, stats, mode !== 'legacy').install(table);
+    assert.equal(stats.labelCache, false);
+    assert.equal(table.get(2644), name);
+    assert.equal(table.get(2647), rarity);
+  }
+});
+test('native labels larger than a cache slot always use the full formatter', () => {
+  const { runtime, stats, table, names, calls } = labelFixture();
+  names[2644] = 'x'.repeat(49);
+  const cache = createWorldLabels(runtime, stats, true);
+  cache.install(table);
+  cache.begin();
+  table.get(2644)(64, 80);
+  table.get(2644)(64, 80);
+  assert.deepEqual(calls, [2644, 2644]);
+  assert.equal(stats.labelHits, 0);
+});
+
+test('cached font baselines populate both native outputs and expire with font loading', () => {
+  const fonts = new EventTarget();
+  const cache = createCanvasCache({ fonts });
+  let count = 0;
+  const ctx = {
+    measureText(text) {
+      assert.equal(text, '0aA-_');
+      return { fontBoundingBoxAscent: 12 + ++count, fontBoundingBoxDescent: count };
+    },
+  };
+  const heap = new Float32Array(8);
+  cache.bounds(ctx, 16, heap, 0, 4);
+  cache.bounds(ctx, 16, heap, 8, 12);
+  assert.deepEqual([...heap.slice(0, 4)], [-13, 1, -13, 1]);
+  fonts.dispatchEvent(new Event('loading'));
+  cache.bounds(ctx, 16, heap, 0, 4);
+  cache.bounds(ctx, 16, heap, 0, 4);
+  assert.equal(count, 3);
+  fonts.dispatchEvent(new Event('loadingdone'));
+  cache.bounds(ctx, 16, heap, 16, 20);
+  assert.deepEqual([...heap.slice(4, 6)], [-16, 4]);
 });

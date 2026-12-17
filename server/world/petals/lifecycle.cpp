@@ -20,7 +20,8 @@ core::EntityId WorldInstance::materialize_petal(PetalSlot& slot) {
     return {};
   }
   const auto position = owner->position;
-  const double health = slot.health * talent_stats(player->account).petal_health;
+  const double health = slot.health * (talent_stats(player->account).petal_health +
+                                       stats(slot.owner_life).petal_health_bonus);
   const auto entity = spawn_entity(EntityKind::petal, slot.name, position, slot.radius, health,
                                    player->account, slot.owner_life);
   auto& value = profiles_.at(entity);

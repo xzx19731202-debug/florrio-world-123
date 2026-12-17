@@ -6,6 +6,11 @@ import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { root, verifyReference } from './verify.mjs';
+import { deriveDirectRenderer } from './direct-wasm.mjs';
+import { createDirectDevice } from './direct-device.mjs';
+import { createHudPlayer, replayHud } from './hud-packet.mjs';
+import { runDirectWorker } from './direct-presenter.mjs';
+import { createHash } from 'node:crypto';
 import { adaptClient } from './adapt.mjs';
 import { discoveryResponse } from './discovery.mjs';
 import { createNetworkFixture } from '../../tests/browser/network-fixture.mjs';
@@ -51,6 +56,8 @@ export async function startWorldHost({
     ['/register.js', 'register.js', 'text/javascript; charset=utf-8'],
     ['/register.css', 'register.css', 'text/css; charset=utf-8'],
     ['/bootstrap.js', 'bootstrap.js', 'text/javascript; charset=utf-8'],
+    ['/game-host.js', 'game-host.js', 'text/javascript; charset=utf-8'],
+    ['/game-thread.js', 'game-thread.js', 'text/javascript; charset=utf-8'],
     ['/admin', 'admin.html', 'text/html; charset=utf-8'],
     ['/admin/', 'admin.html', 'text/html; charset=utf-8'],
     ['/admin.html', 'admin.html', 'text/html; charset=utf-8'],
@@ -65,6 +72,11 @@ export async function startWorldHost({
     resources.set(route, { path: 'web/' + file, contentType });
   }
   const adapted = staticOnly ? null : adaptClient();
+  const originalWasm =
+    adapted && (await readFile(path.join(root, resources.get('/client.wasm').path)));
+  const directModule = adapted && deriveDirectRenderer(originalWasm);
+  const directHash = directModule && createHash('sha256').update(directModule).digest('hex');
+  if (adapted) adapted.audit.directRenderer = { sha256: directHash, bytes: directModule.length };
   const networkFixture = transport === undefined ? null : createNetworkFixture(transport);
   const csp =
     "default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self'; frame-src 'none'; object-src 'none'; base-uri 'self'";
@@ -77,6 +89,31 @@ export async function startWorldHost({
       route = new URL(request.url, 'http://localhost').pathname;
     } catch {
       response.writeHead(400).end();
+      return;
+    }
+    if (
+      adapted &&
+      route === '/direct-worker.js' &&
+      (request.method === 'GET' || request.method === 'HEAD')
+    ) {
+      response.writeHead(200, {
+        'Content-Type': 'text/javascript; charset=utf-8',
+        'Cache-Control': 'no-store',
+        'Content-Security-Policy': csp,
+      });
+      response.end(
+        request.method === 'HEAD'
+          ? undefined
+          : '(' +
+              runDirectWorker +
+              ')(self,' +
+              createDirectDevice +
+              ',()=>(' +
+              createHudPlayer +
+              ')(' +
+              replayHud +
+              '))',
+      );
       return;
     }
     const testPost =
@@ -175,7 +212,7 @@ export async function startWorldHost({
         'Referrer-Policy': 'no-referrer',
       };
       if (route === '/client.wasm') {
-        const etag = `"${resource.sha256}"`;
+        const etag = '"' + (directHash || resource.sha256) + '"';
         headers['Cache-Control'] = 'public, max-age=0, must-revalidate';
         headers.ETag = etag;
         const validators = (request.headers['if-none-match'] ?? '')
@@ -187,9 +224,11 @@ export async function startWorldHost({
         }
       }
       let body =
-        route === '/client.js' && adapted
-          ? Buffer.from(adapted.source)
-          : await readFile(path.join(root, resource.path));
+        route === '/client.wasm' && directModule
+          ? directModule
+          : route === '/client.js' && adapted
+            ? Buffer.from(adapted.source)
+            : await readFile(path.join(root, resource.path));
       if (route === '/' && adapted)
         body = Buffer.from(
           body
@@ -400,7 +439,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     tickMs: values['tick-ms'] === undefined ? undefined : Number(values['tick-ms']),
     publishMs: values['publish-ms'] === undefined ? undefined : Number(values['publish-ms']),
   });
-  console.log(`World original client: ${host.url}`);
+  console.log(`World client: ${host.url}`);
   const address = net.isIP(host.host) === 6 ? `[${host.host}]` : host.host;
   console.log(`World listening on ${address}:${host.port}`);
   console.log(

@@ -189,7 +189,8 @@
       "members": [
         "effect_flags",
         "petal_reload_multiplier",
-        "status_labels"
+        "status_labels",
+        "petal_health_bonus"
       ],
       "previousBuildId": 21,
       "installer": {

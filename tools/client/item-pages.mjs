@@ -1,7 +1,7 @@
 // A small native loot texture is normally allocated, painted once, then
 // cropped repeatedly until its handle is deleted. Store such handles in
 // pages instead. Unknown uses are converted back to an ordinary canvas.
-export function createItemPages(document, sprites) {
+export function createItemPages(document, sprites, direct = false) {
   const stats = sprites.stats;
   const small = { size: 32, limit: 16, free: [], pages: 0 };
   const medium = { size: 64, limit: 16, free: [], pages: 0 };
@@ -79,7 +79,9 @@ export function createItemPages(document, sprites) {
   function surface(size) {
     const canvas = document.createElement('canvas');
     canvas.width = canvas.height = size;
-    return canvas.getContext('2d', { alpha: true, willReadFrequently: true });
+    // Direct sends page crops to GPU textures. Keep scratch and page on
+    // the same path as that transfer, even for a three-pixel drop.
+    return canvas.getContext('2d', { alpha: true, willReadFrequently: !direct });
   }
   function grow(pool) {
     if (pool.pages >= pool.limit) return false;
@@ -147,6 +149,7 @@ export function createItemPages(document, sprites) {
       }
       const { page, left, top } = slot;
       page.clearRect(left, top, slot.pool.size - 4, slot.pool.size - 4);
+      page.canvas.hudVersion = (page.canvas.hudVersion || 0) + 1;
       page.drawImage(scratch.canvas, 0, 0, width, height, left, top, width, height);
       stats.baked++;
     }
@@ -180,7 +183,9 @@ export function createItemPages(document, sprites) {
     const id = v.getUint32(start + 1, true);
     const width = v.getUint32(start + 5, true),
       height = v.getUint32(start + 9, true);
-    if (id <= 4 || id > 65535 || width < 2 || height < 2 || width > 60 || height > 60) return 0;
+    const minimum = direct ? 1 : 2;
+    if (id <= 4 || id > 65535 || width < minimum || height < minimum || width > 60 || height > 60)
+      return 0;
     const op = (p, code) =>
       v.getUint8(start + p) === code && v.getUint32(start + p + 1, true) === id;
     const f = (p) => v.getFloat32(start + p, true);

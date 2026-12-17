@@ -213,6 +213,13 @@ inline std::vector<std::uint8_t> petal_reload_multiplier_delta(std::uint32_t han
   return SparseEntity(handle).f32(protocol::entity_field::petal_reload_multiplier, factor).finish();
 }
 
+inline std::vector<std::uint8_t> petal_health_bonus_delta(std::uint32_t handle, float bonus) {
+  if (!handle || !std::isfinite(bonus) || bonus < 0) {
+    throw std::runtime_error("Invalid petal health bonus");
+  }
+  return SparseEntity(handle).f32(protocol::entity_field::petal_health_bonus, bonus).finish();
+}
+
 struct TalentStatusLabel {
   std::uint8_t talent{};
   std::uint8_t progress{};

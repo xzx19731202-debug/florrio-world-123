@@ -545,6 +545,10 @@
       "id": 56,
       "type": "status_labels"
     },
+    "petal_health_bonus": {
+      "id": 57,
+      "type": "f"
+    },
     "name_metadata": {
       "id": 59,
       "type": "string"

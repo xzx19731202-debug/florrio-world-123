@@ -87,6 +87,7 @@ struct Client {
     std::uint32_t counter{};
     float x{}, y{}, radius{}, zoom{1}, orbit_speed{};
     float petal_reload_multiplier{1};
+    float petal_health_bonus{};
     double world_time{};
     double monotonic_time{};
     std::uint32_t mob_type{}, petal_type{}, projectile_source{}, projectile_attachment{}, drop_count{};
@@ -233,6 +234,9 @@ struct Client {
         }
         case entity_field::petal_reload_multiplier:
           entity.petal_reload_multiplier = reader.f32();
+          break;
+        case entity_field::petal_health_bonus:
+          entity.petal_health_bonus = reader.f32();
           break;
         case entity_field::effect_flags: {
           const auto bytes = reader.take(2);
@@ -1474,7 +1478,7 @@ void web_flight_projection(const std::filesystem::path& path, w::Petal kind) {
           "Landed Ultra Web lost its native unfolding animation, ground component or flower source");
 }
 
-void golden_leaf_tooltip_projection(const std::filesystem::path& path) {
+void leaf_tooltip_projection(const std::filesystem::path& path) {
   florr::store::Guests guests(path);
   w::WorldInstance world(core::WorldInstanceId(39), garden(), 37, content_catalog());
   app::Sessions sessions(guests, &world);
@@ -1515,6 +1519,19 @@ void golden_leaf_tooltip_projection(const std::filesystem::path& path) {
   advance(world, actor);
   require(actor.entities.at(handle).petal_reload_multiplier == 1,
           "Removing Golden Leaf clears the native tooltip modifier");
+  loadout[1] = {w::Petal::dead_leaf, w::Rarity::eternal};
+  world.enqueue_talents(account, {100});
+  world.enqueue_loadout(account, loadout);
+  advance(world, actor);
+  require(std::abs(actor.entities.at(handle).petal_health_bonus - .9) < 1e-6 &&
+              std::abs(actor.entities.at(handle).petal_reload_multiplier - 1.05 * 1.05) < 1e-6,
+          "The tooltip receives Dead Leaf and Mimic bonuses independently of talents");
+  loadout[1] = {};
+  world.enqueue_loadout(account, loadout);
+  advance(world, actor);
+  require(actor.entities.at(handle).petal_health_bonus == 0 &&
+              actor.entities.at(handle).petal_reload_multiplier == 1,
+          "Removing Dead Leaf resets both native tooltip modifiers");
 }
 
 void magic_and_missile_projection(const std::filesystem::path& path) {
@@ -3321,7 +3338,7 @@ int main() {
     recorded_native_projection(temporary.path / "recorded-native.sqlite");
     web_flight_projection(temporary.path / "web-flight.sqlite", w::Petal::web);
     web_flight_projection(temporary.path / "electric-web-flight.sqlite", w::Petal::electric_web);
-    golden_leaf_tooltip_projection(temporary.path / "golden-leaf.sqlite");
+    leaf_tooltip_projection(temporary.path / "leaf-tooltip.sqlite");
     magic_and_missile_projection(temporary.path / "magic-missile.sqlite");
     ant_hole_overlap_layers(temporary.path / "ant-hole-layers.sqlite");
     dandelion_attachment_projection(temporary.path / "dandelion-attachment.sqlite");

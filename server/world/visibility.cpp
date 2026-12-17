@@ -120,7 +120,8 @@ std::optional<WorldEntityView> WorldInstance::view(core::EntityId id) const {
       value->status.undead_duration,
       unrevivable != unrevivable_until_.end() ? std::max(0.0, unrevivable->second - elapsed_) : 0,
       unrevivable_duration != unrevivable_duration_.end() ? unrevivable_duration->second : 0,
-      stats != stats_.end() ? static_cast<float>(stats->second.petal_reload_multiplier) : 1.0f};
+      stats != stats_.end() ? static_cast<float>(stats->second.petal_reload_multiplier) : 1.0f,
+      stats != stats_.end() ? static_cast<float>(stats->second.petal_health_bonus) : 0.0f};
 }
 
 std::vector<PetalStateView> WorldInstance::petal_states() const {

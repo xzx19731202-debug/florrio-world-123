@@ -1,196 +1,237 @@
-// Native 52618cae emits each creature as a balanced group on canvas 0.
-// Recognize only the known self-contained shapes. Geometry and colors
-// always come from the native stream. Unknown programs run unmodified.
-export function createMobCache(document, stats, limit = 12 * 1024 * 1024) {
-  const sizes = {
-    3: 5,
-    4: 5,
-    6: 29,
-    8: 5,
-    9: 5,
-    10: 10,
-    13: 9,
-    14: 5,
-    15: 5,
-    21: 8,
-    22: 8,
-    25: 9,
-    26: 13,
-    27: 13,
-    28: 21,
-    31: 26,
-    32: 34,
-    33: 9,
-    45: 6,
-  };
-  const types = new Map();
-  const repeat = (n, ...ops) => Array(n).fill(ops).flat();
-  const dots = [14, 31, 8];
-  const body = repeat(2, 21, ...dots);
-  const pincer = [14, 6, 26, 28, 28, 15, 21, 22, 33, 8, 9];
-  const legs = [26, 28, 9, ...repeat(7, 14, 26, 28, 9)];
-  const head = [26, 28, 9, 14, 26, 28, 9, ...body];
-  const shell = [
-    ...[14, 26, 28, 28, 28, 28, 15, 21, 22, 33, 8, 9, 33],
-    ...repeat(4, 14, 26, 28, 22, 9),
-    ...repeat(2, 21, 6, 10, 21, 10),
-  ];
-  const tail = [45, ...pincer, ...pincer, 22, 14, 6, ...legs, ...shell];
+import { createMobPrograms } from './mob-programs.mjs';
 
-  // Compile offsets and byte ranges once, outside the animation loop.
-  // anchor indexes the unscaled body matrix among the part matrices.
-  function shape(radius, anchor, ...ops) {
-    const codes = [3, ...ops, 14, 4],
-      offsets = [],
-      matrices = [],
-      ranges = [],
-      pose = [],
-      paths = [];
-    let size = 0,
-      fixed = 0,
-      color,
-      spot;
-    for (let i = 0; i < codes.length; i++) {
-      const op = codes[i];
-      offsets.push(size);
-      // Hit flashes can leave the first (dark) pincer paint unchanged.
-      // Index by the final body paint, then verify every fixed byte below.
-      if (op === 21) color = size + 5;
-      if (op === 10 || op === 13) paths.push(size + 5);
-      if (op === 31 && codes[1] === 21 && i > 15 && !spot) spot = size + 5;
-      if (op === 6 || (op === 28 && codes[i - 1] === 26 && codes[i + 1] === 9)) {
-        ranges.push(fixed, size + 5);
-        fixed = size + sizes[op];
-        if (op === 6) matrices.push(size + 5);
-        else for (let j = 5; j < 21; j += 4) pose.push(size + j);
-      }
-      size += sizes[op];
-    }
-    ranges.push(fixed, size);
-    const group = types.get(ops[0]) || [];
-    types.set(ops[0], group);
-    // The scorpion's pincers and legs have independent cycles. Retaining
-    // them together would require the product of both sets of poses.
-    const split = ops.length > 90 ? matrices[anchor] - 18 : 0;
-    // Replays are synchronous and baking blocks recursive admission.
-    const data = new Uint8Array(size);
-    group.push({
-      data,
-      view: new DataView(data.buffer),
-      codes,
-      offsets,
-      size,
-      radius,
-      base: matrices[anchor],
-      matrices,
-      ranges,
-      pose,
-      paths,
-      color,
-      spot,
-      split,
-      anchor,
-      variants: new Map(),
-    });
-  }
-  // Op lists describe the packet layout, never the art. The first two
-  // arguments are the local half-size with bleed, and the anchor index.
-  const abdomen = [33, 45, 21, 14, 6, 31, 8, 21, ...dots];
-  const wings = [25, 21, 22, ...repeat(2, 14, 6, 32, 8), 25];
-  const thorax = [22, 14, 6, ...head];
-  shape(33, 0, 33, 45, ...thorax); // Baby ant
-  shape(38, 0, ...abdomen, ...thorax); // Worker
-  shape(38, 0, ...abdomen, ...wings, ...thorax); // Soldier
-  shape(43, 0, 33, 45, 22, 14, 6, ...legs, ...body); // Spider
-
-  const bee = [33, 45, 21, 22, 14, 6, 26, 27, 27, 15, 8, 9, 14, 32, 21, 8];
-  const stripes = [21, 10, 14, 32, 22, 9, 22, 21, 33];
-  shape(50, 0, ...bee, ...stripes, ...repeat(2, 14, 26, 28, 9, ...dots));
-  const beetle = [45, ...repeat(2, 3, ...pincer, 14, 4), 21, 6, 10, 21, 10, 21, 10, 21];
-  shape(74, 2, ...beetle, ...repeat(6, ...dots));
-  const ladybug = [21, 14, 6, 31, 8, 21, ...dots, 21, 10, 3, 13, 21, 22];
-  for (let n = 1; n <= 12; n++) shape(43, 0, ...ladybug, ...repeat(n, ...dots), 14, 4, 21, 10);
-  shape(84, 2, ...tail);
-  shape(84, 3, 3, 45, 33, 21, 22, 14, 6, 26, 27, 27, 15, 8, 9, 14, 4, ...tail);
-
-  const tracked = new Set();
-  const frames = [];
-  const coords = new Float32Array(96);
+// Persistent cache for the native creature layer. Both pixel storage and
+// the number of Canvas contexts are bounded independently of the viewport.
+export function createMobCache(
+  document,
+  stats,
+  limit = 12 * 1024 * 1024,
+  compile = createMobPrograms,
+) {
+  const programs = compile(),
+    types = new Map(),
+    frames = [],
+    tracked = new Map();
+  const coords = new Float32Array(programs.poseLimit),
+    layouts = [];
+  let cursor = 0;
+  const tiers = [32, 48, 64, 96, 128, 192, 256, 384, 512, 768];
+  // Reserve capacity for the opposite zoom. Any tier can borrow the
+  // remaining pixels. Returning to ET must not evict hundreds of small
+  // surfaces to fit a handful of close-ups (or vice versa).
+  const reserve = [48, 72, 60, 52, 52, 60, 28, 16, 10, 0];
+  const counts = new Uint16Array(tiers.length);
+  const spare = Math.max(0, limit - tiers.reduce((total, w, i) => total + w * w * reserve[i], 0));
+  let borrowed = 0,
+    nextPressureRelease = 0;
   let pixels = 0,
     tick = 0,
     budget = 0,
-    baking = false;
-  stats.mobHits = stats.mobBuilds = stats.mobCulled = stats.mobMisses = stats.shadows = 0;
-  stats.mobCreated = stats.mobRecycled = stats.pathPairs = stats.deferredBatches = 0;
+    baking = false,
+    now = 0,
+    nextSweep = 0,
+    work = 0,
+    registrations = 0,
+    discoveries = 0,
+    remainingPixels = 0;
+  Object.assign(stats, {
+    mobHits: 0,
+    mobBuilds: 0,
+    mobCulled: 0,
+    mobMisses: 0,
+    shadows: 0,
+    mobCreated: 0,
+    mobRecycled: 0,
+    pathRunFills: 0,
+    pathRunBytes: 0,
+    pathPairs: 0,
+    deferredBatches: 0,
+    mobPixels: 0,
+    mobSurfaces: 0,
+    mobPeakPixels: 0,
+    mobPeakSurfaces: 0,
+    mobEvicted: 0,
+    mobDeferred: 0,
+    mobPrograms: 0,
+    mobProgramBytes: 0,
+    mobInvalidated: 0,
+    mobTierFallbacks: 0,
+    mobOverlayHits: 0,
+    shadowRuns: 0,
+    shadowAlphaWrites: 0,
+  });
+
+  // Native fades restore alpha between fills, then immediately write the
+  // next alpha. Leave the final restore in the stream. Each path keeps its
+  // own winding rule and opacity, including intersections with older fills.
+  function fills(v, start, ctx, paths, color) {
+    let p = start,
+      lastRgb = -1,
+      lastAlpha = -1;
+    while (
+      p + 36 <= v.byteLength &&
+      v.getUint8(p) === 25 &&
+      v.getUint32(p + 1, true) === 0 &&
+      v.getUint8(p + 9) === 25 &&
+      v.getUint32(p + 10, true) === 0 &&
+      v.getUint8(p + 18) === 21 &&
+      v.getUint32(p + 19, true) === 0 &&
+      v.getUint8(p + 26) === 10 &&
+      v.getUint32(p + 27, true) === 0
+    ) {
+      const alpha = v.getFloat32(p + 14, true);
+      const path = paths[v.getUint32(p + 31, true)];
+      if (!path || !(alpha >= 0 && alpha <= 1)) break;
+      const rgb = v.getUint32(p + 22, false);
+      if (rgb !== lastRgb) {
+        ctx.fillStyle = color(rgb >> 16, (rgb >> 8) & 255, rgb & 255);
+        lastRgb = rgb;
+      }
+      if (alpha !== lastAlpha) {
+        ctx.globalAlpha = alpha;
+        lastAlpha = alpha;
+      }
+      ctx.fill(path, v.getUint8(p + 35) & 1 ? 'nonzero' : 'evenodd');
+      p += 36;
+    }
+    stats.pathRunFills += (p - start) / 36;
+    return p - start;
+  }
+  function append(v, start, id, path) {
+    const length = programs.append(v, start, id, path);
+    stats.pathRunBytes += length;
+    return length;
+  }
 
   function detach(frame) {
     if (!frame.variant) return;
     const list = frame.variant.frames;
     list.splice(list.indexOf(frame), 1);
     frame.variant = null;
-    frame.used = -Infinity;
+    frame.used = now;
   }
   function discard(frame) {
     const index = frames.indexOf(frame);
     if (index < 0) return;
     detach(frame);
     frames.splice(index, 1);
-    pixels -= frame.width * frame.width;
+    const size = frame.width * frame.width;
+    if (counts[frame.tier]-- > reserve[frame.tier]) borrowed -= size;
+    pixels -= size;
     frame.canvas.oncontextlost = null;
     frame.canvas.width = 0;
+    stats.mobPixels = pixels;
+    stats.mobSurfaces = frames.length;
+    stats.mobEvicted++;
   }
-  // The frame list is bounded by the pixel cap. Only scan it when
-  // baking (at most four times per buffer), never on cache hits. Prefer
-  // an idle backing of the right size. Allow a species that is missing
-  // frequently to grow its share, and retire stale sizes after a pan.
+  function retire(variant) {
+    variant.owner.delete(variant.key);
+    stats.mobProgramBytes -= variant.ref.byteLength;
+    for (const id of variant.paths) {
+      const set = tracked.get(id);
+      set.delete(variant);
+      if (!set.size) tracked.delete(id);
+    }
+    for (const part of [variant, variant.overlay]) {
+      if (part) while (part.frames.length) detach(part.frames.at(-1));
+    }
+  }
+  function invalidate(id, op, v, p) {
+    const set = tracked.get(id);
+    if (set)
+      for (const variant of set) {
+        retire(variant);
+        stats.mobInvalidated++;
+      }
+    programs.edit(id, op, v, p);
+  }
+  // Cooldown avoids repeated eviction during ET toggles. Release a few
+  // inactive surfaces per sweep, never empty the pool on a camera change.
+  function sweep() {
+    nextSweep = now + 250;
+    // Commands retain copied bytes and path dependencies even after their
+    // last raster was reused. Inspect one layout per sweep, not the scene.
+    if (layouts.length) {
+      const shape = layouts[cursor++ % layouts.length];
+      for (const entry of shape.variants.values()) {
+        if (now - entry.used > 45000 && !entry.frames.length && !entry.overlay?.frames.length)
+          retire(entry);
+      }
+    }
+    let count = 4;
+    for (let i = frames.length - 1; i >= 0 && count; i--) {
+      const f = frames[i];
+      if (now - f.used > (f.variant ? 30000 : 10000)) {
+        discard(f);
+        count--;
+      }
+    }
+  }
   function acquire(width) {
-    if (width * width > limit) return;
-    for (;;) {
-      let oldest, same;
-      for (let i = 0; i < frames.length; i++) {
-        const frame = frames[i];
-        if (!oldest || frame.used < oldest.used) oldest = frame;
-        if (frame.width === width && (!same || frame.used < same.used)) same = frame;
-      }
-      const full = pixels + width * width > limit;
+    const size = width * width;
+    if (size > limit) return;
+    let oldest, same;
+    for (const f of frames) {
+      if (f.tick === tick) continue;
+      if (!oldest || f.used < oldest.used) oldest = f;
       if (
-        same &&
-        (!same.variant ||
-          (full && (same === oldest || (tick > same.used && tick - oldest.used < 1800))))
-      ) {
-        detach(same);
-        stats.mobRecycled++;
-        return same;
-      }
-      if (!full) break;
+        f.width === width &&
+        (!same ||
+          (!f.variant && same.variant) ||
+          (!!f.variant === !!same.variant && f.used < same.used))
+      )
+        same = f;
+    }
+    const tier = tiers.indexOf(width),
+      loan = counts[tier] >= reserve[tier];
+    const full = pixels + size > limit || frames.length >= 448 || (loan && borrowed + size > spare);
+    if (
+      same &&
+      (!same.variant ||
+        now - same.used > 8000 ||
+        (full && (now - same.used > 2500 || limit < 2 * size)))
+    ) {
+      detach(same);
+      stats.mobRecycled++;
+      return same;
+    }
+    if (full) {
+      // One release at most per attempt. If all candidates are hot, use
+      // the previous tier or the original path until the working set cools.
+      if (!oldest || now - oldest.used < 10000 || now < nextPressureRelease) return;
+      if (loan && counts[oldest.tier] <= reserve[oldest.tier]) return;
+      nextPressureRelease = now + 250;
       discard(oldest);
+      if (pixels + size > limit || (loan && borrowed + size > spare)) return;
     }
     const canvas = document.createElement('canvas');
     canvas.width = canvas.height = width;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
+    if (loan) borrowed += size;
+    counts[tier]++;
     const frame = {
+      tier,
       canvas,
       ctx,
       width,
-      pose: new Float32Array(coords.length),
+      pose: new Float32Array(128),
+      unscoped: false,
       variant: null,
-      used: 0,
+      used: now,
+      tick,
     };
     canvas.oncontextlost = () => discard(frame);
-    pixels += width * width;
+    pixels += size;
     frames.push(frame);
+    stats.mobPeakPixels = Math.max(stats.mobPeakPixels, pixels);
+    stats.mobPeakSurfaces = Math.max(stats.mobPeakSurfaces, frames.length);
     stats.mobCreated++;
+    stats.mobPixels = pixels;
+    stats.mobSurfaces = frames.length;
     return frame;
   }
-  function reset() {
-    for (const item of frames) detach(item);
-    for (const group of types.values()) for (const s of group) s.variants.clear();
-    tracked.clear();
-  }
-  function invalidate(id) {
-    if (tracked.has(id)) reset();
-  }
+
   function equal(v, p, s, ref) {
     for (let r = 0; r < s.ranges.length; r += 2) {
       let i = s.ranges[r];
@@ -202,35 +243,94 @@ export function createMobCache(document, stats, limit = 12 * 1024 * 1024) {
     return true;
   }
   function register(v, p, s, key) {
+    if (!registrations || stats.mobProgramBytes + s.size > 2 * 1024 * 1024) {
+      registrations = 0;
+      return;
+    }
     for (let i = 0; i < s.codes.length; i++) {
-      const offset = p + s.offsets[i];
-      if (v.getUint8(offset) !== s.codes[i] || v.getUint32(offset + 1, true) !== 0) return;
+      const at = p + s.offsets[i];
+      if (v.getUint8(at) !== s.codes[i] || v.getUint32(at + 1, true)) return;
+    }
+    // A colliding color/geometry key must not continually expel a hot
+    // pose. Preserve the first variant and promote a different matching
+    // packet through a secondary hash of its fixed fields.
+    const old = s.variants.get(key);
+    if (old) retire(old);
+    if (s.variants.size >= 64) {
+      let oldest;
+      for (const entry of s.variants.values())
+        if (!oldest || entry.used < oldest.used) oldest = entry;
+      retire(oldest);
     }
     const ref = new DataView(v.buffer.slice(v.byteOffset + p, v.byteOffset + p + s.size));
-    for (const offset of s.paths) tracked.add(ref.getUint32(offset, true));
-    const variant = { ref, frames: [], claws: s.split ? { frames: [] } : null };
-    if (s.variants.size >= 64) s.variants.delete(s.variants.keys().next().value);
-    s.variants.set(key, variant);
-    return variant;
+    const entry = {
+      key,
+      ref,
+      owner: s.variants,
+      used: now,
+      frames: [],
+      overlay: s.split ? { frames: [] } : null,
+      paths: new Set(s.refs.map((j) => ref.getUint32(j, true))),
+    };
+    for (const id of entry.paths) {
+      if (!tracked.has(id)) tracked.set(id, new Set());
+      tracked.get(id).add(entry);
+    }
+    s.variants.set(key, entry);
+    stats.mobProgramBytes += s.size;
+    registrations--;
+  }
+  function keyOf(v, p, s) {
+    return (
+      Math.imul(v.getUint32(p + s.color, true), 16777619) ^
+      v.getUint32(p + s.detail, true) ^
+      Math.imul(v.getUint32(p + s.extra, true), 0x9e3779b1)
+    );
+  }
+  function secondaryKey(v, p, s) {
+    let hash = 0;
+    for (let i = 0; i < s.ranges.length; i += 2) {
+      for (let j = s.ranges[i]; j < s.ranges[i + 1]; j++)
+        hash = Math.imul(hash ^ v.getUint8(p + j), 16777619);
+    }
+    // Keep this index disjoint from the signed 32-bit primary key.
+    return 4294967296 + hash;
+  }
+  function learn(v, p, op) {
+    if (!discoveries) return;
+    const s = programs.discover(v, p);
+    if (!s) return;
+    let group = types.get(op);
+    if (!group) types.set(op, (group = []));
+    if (group.length >= 16) {
+      let i = 0;
+      for (let j = 1; j < group.length; j++) if (group[j].used < group[i].used) i = j;
+      if (now - group[i].used < 2000) return;
+      for (const entry of group[i].variants.values()) retire(entry);
+      layouts.splice(layouts.indexOf(group[i]), 1);
+      group.splice(i, 1);
+    }
+    s.used = now;
+    group.push(s);
+    layouts.push(s);
+    stats.mobPrograms++;
+    discoveries--;
+    register(v, p, s, keyOf(v, p, s));
+    return s;
   }
 
-  // Transform all animated parts back into body coordinates. A new frame
-  // can move, rotate and zoom without requiring a new raster. Only reuse
-  // a pose while its control points still agree to within a screen pixel.
-  function normalize(v, p, s, a, b, x, y, len2, claws) {
+  // Convert positions to the body's coordinate system. Independently
+  // animated groups do not need the Cartesian product of all their poses.
+  function normalize(v, p, s, a, b, x, y, len2, second) {
     let n = 0;
-    if (!claws)
-      for (let i = 0; i < s.pose.length; i++) coords[n++] = v.getFloat32(p + s.pose[i], true);
-    for (
-      let i = s.split && !claws ? s.anchor : 0;
-      i < (claws ? s.anchor : s.matrices.length);
-      i++
-    ) {
-      const j = p + s.matrices[i];
-      if (j === p + s.base) continue;
+    for (const offset of s.pose)
+      if (!s.split || offset >= s.split === second) coords[n++] = v.getFloat32(p + offset, true);
+    for (const offset of s.matrices) {
+      if (offset === s.base || (s.split && offset >= s.split !== second)) continue;
+      const j = p + offset;
       for (let k = 0; k < 24; k += 8) {
-        const u = v.getFloat32(j + k, true) - (k === 16 ? x : 0);
-        const w = v.getFloat32(j + k + 4, true) - (k === 16 ? y : 0);
+        const u = v.getFloat32(j + k, true) - (k === 16 ? x : 0),
+          w = v.getFloat32(j + k + 4, true) - (k === 16 ? y : 0);
         const factor = (k === 16 ? 1 : 40) / len2;
         coords[n++] = (a * u + b * w) * factor;
         coords[n++] = (a * w - b * u) * factor;
@@ -238,71 +338,207 @@ export function createMobCache(document, stats, limit = 12 * 1024 * 1024) {
     }
     return n;
   }
-  function find(frames, n, error) {
-    outer: for (let i = 0; i < frames.length; i++) {
-      const frame = frames[i];
-      for (let j = 0; j < n; j++)
-        if (!(Math.abs(frame.pose[j] - coords[j]) <= error)) continue outer;
-      if (i) {
-        frames[i] = frames[0];
-        frames[0] = frame;
+
+  function bake(v, p, s, part, n, contexts, play, second, scale, rigid) {
+    const { data, view } = s;
+    const from = second ? s.split : 0,
+      to = s.split && !second ? s.split : s.size;
+    data.set(new Uint8Array(v.buffer, v.byteOffset + p, s.size));
+    let t = 0;
+    for (const offset of s.pose) if (offset >= from && offset < to) t++;
+    for (const j of s.matrices) {
+      if (j < from || j >= to) continue;
+      for (let k = 0; k < 6; k++) {
+        const value = j === s.base ? +(k === 0 || k === 3) : coords[t++] / (k < 4 ? 40 : 1);
+        view.setFloat32(j + k * 4, value, true);
       }
-      frame.used = tick;
-      return frame;
     }
-  }
-  function bake(v, p, s, variant, n, contexts, play, claws) {
-    budget--;
-    const r = s.radius,
-      density = 1.5,
-      width = r * 2 * density;
+    const box = programs.bounds(s, from, to);
+    if (!box) return;
+    const projected = box.side * scale;
+    const maxSide = rigid ? 768 : 512;
+    if (projected > maxSide) return;
+    let width = maxSide;
+    for (const tier of tiers)
+      if (tier <= maxSide && tier >= projected * (rigid ? 1 : 1.35)) {
+        width = tier;
+        break;
+      }
+    if (width * width > remainingPixels) return;
     const frame = acquire(width);
     if (!frame) return;
-    const ctx = frame.ctx;
-    ctx.clearRect(0, 0, width, width);
-    ctx.lineCap = 'round';
-    const { data, view } = s;
-    data.set(new Uint8Array(v.buffer, v.byteOffset + p, s.size));
-    let t = claws ? 0 : s.pose.length;
+    remainingPixels -= width * width;
+    // A one-pixel gutter prevents bilinear filtering from clipping edges.
+    const density = (width - 2) / box.side;
+    frame.side = width / density;
+    frame.x = box.x - 1 / density;
+    frame.y = box.y - 1 / density;
+    frame.extent =
+      Math.SQRT2 *
+      Math.max(
+        Math.abs(frame.x),
+        Math.abs(frame.y),
+        Math.abs(frame.x + frame.side),
+        Math.abs(frame.y + frame.side),
+      );
     for (const j of s.matrices) {
-      if (s.split && j < s.split !== claws) continue;
-      const base = j === s.base;
+      if (j < from || j >= to) continue;
       for (let k = 0; k < 6; k++) {
-        const val = base ? +(k === 0 || k === 3) : coords[t++] / (k < 4 ? 40 : 1);
-        view.setFloat32(j + k * 4, (val + (k < 4 ? 0 : r)) * density, true);
+        const offset = k === 4 ? frame.x : k === 5 ? frame.y : 0;
+        view.setFloat32(j + k * 4, (view.getFloat32(j + k * 4, true) - offset) * density, true);
       }
     }
-    // Keep both replays balanced with the original save/restore. The
-    // leg strokes inherit the final pincer line width and round join.
-    let start = 0,
-      end = data.length;
-    if (claws) {
-      data.copyWithin(s.split, data.length - 10);
-      end = s.split + 10;
-    } else if (s.split) {
-      start = s.split - 5;
-      ctx.lineJoin = 'round';
-      ctx.lineWidth = view.getFloat32(s.split - 14, true);
+    const ctx = frame.ctx;
+    if (frame.unscoped) {
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.globalAlpha = 1;
+      ctx.lineJoin = 'miter';
+      ctx.lineWidth = 1;
+    }
+    ctx.clearRect(0, 0, width, width);
+    ctx.lineCap = 'round';
+    const start = from ? from - 5 : 0;
+    if (from) {
+      if (s.inherit) {
+        ctx.lineJoin = 'round';
+        ctx.lineWidth = view.getFloat32(s.inherit, true);
+      }
       data.copyWithin(start, 0, 5);
     }
+    if (to < s.size) data.copyWithin(to, s.size - 10);
     const original = contexts[0];
     contexts[0] = ctx;
     baking = true;
     try {
-      play(start, end - start, 0, 0, data);
+      // A private pose surface cannot affect the main paint stack.
+      // Only elide the outer save pair for an independently validated
+      // group with no clipping or nested state. Keep its final beginPath.
+      frame.unscoped = !!document.createTileCanvas && s.flat;
+      const trim = frame.unscoped ? 5 : 0;
+      play(start + trim, (to < s.size ? to + 10 : to) - start - 2 * trim, 0, 0, data);
     } finally {
       contexts[0] = original;
       baking = false;
     }
-    frame.variant = variant;
-    frame.used = tick;
+    frame.version = (frame.version || 0) + 1;
+    frame.canvas.sceneVersion = frame.version;
+    frame.variant = part;
+    // Grow only surfaces which actually cache a large group. Keep that
+    // allocation while the surface is recycled between variants.
+    if (n > frame.pose.length) frame.pose = new Float32Array(coords.length);
     for (let i = 0; i < n; i++) frame.pose[i] = coords[i];
-    variant.frames.push(frame);
+    part.frames.push(frame);
     stats.mobBuilds++;
     return frame;
   }
-  function draw(v, start, contexts, play) {
-    if (baking || start + 10 > v.byteLength || !types.has(v.getUint8(start + 5))) return 0;
+  function resolve(v, p, s, part, n, contexts, play, second, scale, rigid = false) {
+    const list = part.frames,
+      error = 0.85 / scale;
+    let best,
+      index = 0,
+      score = Infinity;
+    outer: for (let i = 0; i < list.length; i++) {
+      const f = list[i];
+      for (let j = 0; j < n; j++) if (!(Math.abs(f.pose[j] - coords[j]) <= error)) continue outer;
+      const ratio = f.width / (scale * f.side);
+      // Overlapping bands retain a good tier through small zoom changes.
+      if (
+        (ratio >= 0.99 && (ratio <= 2.6 || f.width === 32)) ||
+        (ratio >= 0.97 && f.width === 512)
+      ) {
+        best = f;
+        index = i;
+        score = 0;
+        break;
+      }
+      const cost = ratio < 1 ? 1 / ratio : ratio;
+      if (cost < score && ratio >= 0.72) {
+        score = cost;
+        best = f;
+        index = i;
+      }
+    }
+    // Pin the fallback before admission. A larger tier may not fit and
+    // must never evict the very surface this draw is about to use.
+    if (best) best.tick = tick;
+    if (score && budget && !(rigid && best && best.width >= scale * best.side)) {
+      const start = performance.now();
+      if (!work || start - work < 0.65) {
+        if (!work) work = start;
+        budget--;
+        const frame = bake(v, p, s, part, n, contexts, play, second, scale, rigid);
+        if (frame) {
+          frame.used = now;
+          frame.tick = tick;
+          return frame;
+        }
+      } else budget = 0;
+    }
+    if (!best) {
+      stats.mobDeferred++;
+      return;
+    }
+    if (index) {
+      const current = list.indexOf(best);
+      if (current > 0) {
+        list[current] = list[0];
+        list[0] = best;
+      }
+    }
+    if (score) stats.mobTierFallbacks++;
+    best.used = now;
+    best.tick = tick;
+    if (second) stats.mobOverlayHits++;
+    else stats.mobHits++;
+    return best;
+  }
+
+  // Rigid subprograms retain the same path dependencies, pixel limits and
+  // invalidation as whole creatures. Use a separate layout bucket because
+  // the input is just the balanced body, with no animated strokes attached.
+  function rigid(v, contexts, play) {
+    const op = 256 + v.getUint8(5);
+    let s, variant;
+    const group = types.get(op);
+    if (group)
+      for (const layout of group) {
+        if (layout.size !== v.byteLength || layout.split) continue;
+        const hit = layout.variants.get(keyOf(v, 0, layout));
+        if (!hit || !equal(v, 0, layout, hit.ref)) continue;
+        s = layout;
+        variant = hit;
+        break;
+      }
+    if (!s) {
+      s = learn(v, 0, op);
+      if (!s || s.split) return;
+      variant = s.variants.get(keyOf(v, 0, s));
+      if (!variant) return;
+    }
+    const j = s.base,
+      a = v.getFloat32(j, true),
+      b = v.getFloat32(j + 4, true);
+    const len2 = a * a + b * b,
+      x = v.getFloat32(j + 16, true),
+      y = v.getFloat32(j + 20, true);
+    if (
+      !(len2 > 0 && len2 <= 144) ||
+      v.getFloat32(j + 8, true) !== -b ||
+      v.getFloat32(j + 12, true) !== a ||
+      !Number.isFinite(x + y)
+    )
+      return;
+    s.used = variant.used = now;
+    const n = normalize(v, 0, s, a, b, x, y, len2, false);
+    const frame = resolve(v, 0, s, variant, n, contexts, play, false, Math.sqrt(len2), true);
+    if (frame) return { frame, a, b, x, y };
+  }
+
+  function paint(ctx, f) {
+    ctx.drawImage(f.canvas, f.x, f.y, f.side, f.side);
+  }
+  function draw(v, start, contexts, play, bodies) {
+    if (baking || start + 10 > v.byteLength) return 0;
     const ctx = contexts[0];
     if (
       ctx?.canvas.id !== 'canvas' ||
@@ -313,87 +549,106 @@ export function createMobCache(document, stats, limit = 12 * 1024 * 1024) {
     )
       return 0;
     let p = start,
-      saved = false;
+      saved = false,
+      queued = false,
+      visible = 0;
     outer: while (p + 10 <= v.byteLength && v.getUint8(p) === 3) {
-      const group = types.get(v.getUint8(p + 5));
-      if (!group) break;
-      for (let i = 0; i < group.length; i++) {
-        const s = group[i];
-        if (
-          p + s.size > v.byteLength ||
-          v.getUint8(p + s.size - 5) !== 4 ||
-          v.getUint8(p + s.size - 10) !== 14 ||
-          v.getUint8(p + s.base - 5) !== 6
-        )
-          continue;
-        const j = p + s.base,
-          a = v.getFloat32(j, true),
-          b = v.getFloat32(j + 4, true);
-        const len2 = a * a + b * b;
-        if (
-          !(len2 > 0.0025 && len2 <= 5.76) ||
-          v.getFloat32(j + 8, true) !== -b ||
-          v.getFloat32(j + 12, true) !== a
-        )
-          continue;
-        const x = v.getFloat32(j + 16, true),
-          y = v.getFloat32(j + 20, true);
-        if (!Number.isFinite(x + y)) break outer;
-        const key = v.getUint32(p + s.color, true) ^ (s.spot ? v.getUint32(p + s.spot, true) : 0);
-        let variant = s.variants.get(key);
-        if (!variant || !equal(v, p, s, variant.ref)) {
-          if (!budget) continue;
-          variant = register(v, p, s, key);
-          if (!variant) continue;
-          // One-off flashes are cheaper to draw directly. Only admit a
-          // variant to the raster cache after a second verified occurrence.
-          break outer;
-        }
-        const scale = Math.sqrt(len2),
-          radius = s.radius,
-          extent = radius * scale * 1.42;
-        if (
-          x + extent < 0 ||
-          x - extent > ctx.canvas.width ||
-          y + extent < 0 ||
-          y - extent > ctx.canvas.height
-        )
-          stats.mobCulled++;
-        else {
-          let claws;
-          if (s.split) {
-            const count = normalize(v, p, s, a, b, x, y, len2, true);
-            claws = find(variant.claws.frames, count, 1 / scale);
-            if (!claws && budget) claws = bake(v, p, s, variant.claws, count, contexts, play, true);
-            if (!claws) {
-              stats.mobMisses++;
-              break outer;
-            }
+      const op = v.getUint8(p + 5);
+      if (
+        op !== 3 &&
+        op !== 6 &&
+        op !== 14 &&
+        op !== 21 &&
+        op !== 22 &&
+        op !== 25 &&
+        op !== 33 &&
+        op !== 45
+      )
+        break;
+      const group = types.get(op);
+      if (group)
+        for (let i = 0; i < group.length; i++) {
+          const s = group[i];
+          if (
+            p + s.size > v.byteLength ||
+            v.getUint8(p + s.size - 5) !== 4 ||
+            v.getUint8(p + s.size - 10) !== 14 ||
+            v.getUint8(p + s.base - 5) !== 6
+          )
+            continue;
+          let key = keyOf(v, p, s);
+          let variant = s.variants.get(key);
+          if (variant && !equal(v, p, s, variant.ref)) {
+            key = secondaryKey(v, p, s);
+            variant = s.variants.get(key);
+            if (variant && !equal(v, p, s, variant.ref)) variant = null;
           }
-          const n = normalize(v, p, s, a, b, x, y, len2, false);
-          let frame = find(variant.frames, n, 1 / scale);
-          if (frame) stats.mobHits++;
+          if (!variant) {
+            if (!registrations) break outer;
+            const before = registrations;
+            register(v, p, s, key);
+            if (before !== registrations) break outer;
+            continue;
+          }
+          const j = p + s.base,
+            a = v.getFloat32(j, true),
+            b = v.getFloat32(j + 4, true),
+            len2 = a * a + b * b;
+          if (
+            !(len2 > 0 && len2 <= 16) ||
+            v.getFloat32(j + 8, true) !== -b ||
+            v.getFloat32(j + 12, true) !== a
+          )
+            break outer;
+          const x = v.getFloat32(j + 16, true),
+            y = v.getFloat32(j + 20, true);
+          if (!Number.isFinite(x + y)) break outer;
+          s.used = variant.used = now;
+          const scale = Math.sqrt(len2);
+          const count = normalize(v, p, s, a, b, x, y, len2, false);
+          const body = resolve(v, p, s, variant, count, contexts, play, false, scale);
+          let overlay;
+          if (s.split && body) {
+            const n = normalize(v, p, s, a, b, x, y, len2, true);
+            overlay = resolve(v, p, s, variant.overlay, n, contexts, play, true, scale);
+          }
+          if (!body || (s.split && !overlay)) {
+            stats.mobMisses++;
+            break outer;
+          }
+          const extent = Math.max(body.extent, overlay?.extent ?? 0) * scale;
+          if (
+            x + extent < 0 ||
+            x - extent > ctx.canvas.width ||
+            y + extent < 0 ||
+            y - extent > ctx.canvas.height
+          )
+            stats.mobCulled++;
           else {
-            if (!budget) {
-              stats.mobMisses++;
-              break outer;
+            if (!saved && !bodies?.preservesState) {
+              ctx.save();
+              saved = true;
             }
-            frame = bake(v, p, s, variant, n, contexts, play, false);
-            if (!frame || (claws && claws.variant !== variant.claws)) break outer;
+            if (bodies && visible === bodies.threshold) queued = bodies.start(ctx);
+            visible++;
+            if (queued) {
+              bodies.add(body, a, b, x, y, false);
+              if (overlay) bodies.add(overlay, a, b, x, y, false);
+            } else {
+              ctx.setTransform(a, b, -b, a, x, y);
+              paint(ctx, body);
+              if (overlay) paint(ctx, overlay);
+            }
           }
-          if (!saved) {
-            ctx.save();
-            saved = true;
-          }
-          ctx.setTransform(a, b, -b, a, x, y);
-          if (claws) ctx.drawImage(claws.canvas, -radius, -radius, radius * 2, radius * 2);
-          ctx.drawImage(frame.canvas, -radius, -radius, radius * 2, radius * 2);
+          p += s.size;
+          if (visible >= 4096) break outer;
+          continue outer;
         }
-        p += s.size;
-        continue outer;
-      }
+      if (registrations && p === start) learn(v, p, op);
       break;
     }
+    if (queued) bodies.end(ctx);
+    if (bodies && visible >= 320) bodies.note(ctx, visible);
     if (saved) ctx.restore();
     if (p > start) ctx.beginPath();
     return p - start;
@@ -437,11 +692,14 @@ export function createMobCache(document, stats, limit = 12 * 1024 * 1024) {
   }
   // Native shadows are already cached images. Collapse a sequence of
   // save / alpha / scale / crop / beginPath / restore into one scope.
-  function shadows(v, start, contexts) {
+  function shadows(v, start, contexts, rects) {
     const ctx = contexts[0];
     if (ctx?.canvas.id !== 'canvas' || ctx.globalCompositeOperation !== 'source-over') return 0;
-    let p = start;
-    while (p + 94 <= v.byteLength) {
+    let p = start,
+      alphaSet = -1,
+      queued = false,
+      visible = 0;
+    while (p + 94 <= v.byteLength && visible < 8192) {
       if (
         v.getUint32(p, true) !== 3 ||
         v.getUint8(p + 4) ||
@@ -480,32 +738,67 @@ export function createMobCache(document, stats, limit = 12 * 1024 * 1024) {
         v.getFloat32(p + 80, true) !== 120
       )
         break;
-      if (p === start) {
+      if (p === start && !rects?.preservesState) {
         ctx.save();
         ctx.setTransform(1, 0, 0, 1, 0, 0);
       }
+      if (rects?.capture) rects.capture(v, p, source, side, x, y, scale, alpha);
       const r = 60 * scale;
       if (x + r >= 0 && x - r <= ctx.canvas.width && y + r >= 0 && y - r <= ctx.canvas.height) {
-        ctx.globalAlpha = alpha;
-        ctx.drawImage(source, 0, 0, side, side, x - r, y - r, r * 2, r * 2);
+        if (rects && visible === rects.threshold) queued = rects.start(ctx, 1);
+        visible++;
+        if (queued)
+          rects.add(
+            source,
+            v.getUint32(p + 48, true),
+            side,
+            side,
+            x - r,
+            y - r,
+            r * 2,
+            r * 2,
+            alpha,
+          );
+        else {
+          if (alphaSet !== alpha) {
+            ctx.globalAlpha = alphaSet = alpha;
+            stats.shadowAlphaWrites++;
+          }
+          ctx.drawImage(source, 0, 0, side, side, x - r, y - r, r * 2, r * 2);
+        }
       }
       p += 94;
       stats.shadows++;
     }
     if (p !== start) {
-      ctx.restore();
+      if (queued) rects.end(ctx);
+      stats.shadowRuns++;
+      if (!rects?.preservesState) ctx.restore();
       ctx.beginPath();
     }
     return p - start;
   }
+
   return {
-    begin(late = false) {
+    begin(late = false, time = performance.now()) {
       tick++;
-      // Keep all hits. Misses on an already late frame go straight to
-      // native vector drawing without paying to prepare the next frame.
-      budget = late ? 0 : 4;
+      now = time;
+      work = 0;
+      // A slow device must still be able to warm its cache. Discovery and
+      // admission are separate, so new shapes do not monopolise raster work.
+      budget = late ? 1 : 4;
+      remainingPixels = stats.motionState === 'ready' ? 768 ** 2 : late ? 262144 : 524288;
+      registrations = 24;
+      discoveries = 6;
+      if (now >= nextSweep) sweep();
       if (late) stats.deferredBatches++;
     },
+    fills,
+    append,
+    rigid,
+    insideCell: programs.insideCell,
+    bounds: programs.bounds,
+    discover: programs.discover,
     draw,
     invalidate,
     pairs,
