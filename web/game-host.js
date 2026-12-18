@@ -194,7 +194,12 @@
     });
     window.__worldRender = { mode: 'direct', gameThread: true };
     thread.onmessage = ({ data: m }) => {
-      if (m.ready) {
+      if (m.graphicsError) {
+        failed = true;
+        thread.terminate();
+        graphics.terminate();
+        document.worldGraphicsError(m.graphicsError);
+      } else if (m.ready) {
         Module.onRuntimeInitialized();
       } else if (m.error) fail(m.error);
       else if (m.image) decode(m);

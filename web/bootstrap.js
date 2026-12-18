@@ -72,6 +72,14 @@
         window.history.replaceState(null, '', url.pathname + url.search + url.hash);
       }
     }
+    window.document.worldGraphicsError = (reason) => {
+      console.warn('World graphics unavailable', reason);
+      for (const el of window.document.querySelectorAll('canvas')) el.hidden = true;
+      const message = window.navigator?.language?.startsWith('zh')
+        ? '游戏需要 WebGL2。请检查浏览器的图形加速和显卡驱动，然后刷新页面。'
+        : 'WebGL2 is required. Check graphics acceleration and your display driver, then reload.';
+      fail(new Error(message));
+    };
     const script = window.document.createElement('script');
     const separate =
       !retryOnPage &&

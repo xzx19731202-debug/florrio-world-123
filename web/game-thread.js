@@ -246,6 +246,7 @@
     self.baseHref = '/';
     doc.referrer = '';
     doc.fonts = self.fonts;
+    doc.worldGraphicsError = (reason) => send({ graphicsError: reason });
     doc.currentScript = { src: new URL('/client.js', m.href).href };
     doc.getElementById = (id) => nodes.get(id) || null;
     doc.getElementsByClassName = (key) =>

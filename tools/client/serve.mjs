@@ -10,6 +10,8 @@ import { deriveDirectRenderer } from './direct-wasm.mjs';
 import { createDirectDevice } from './direct-device.mjs';
 import { createHudPlayer, replayHud } from './hud-packet.mjs';
 import { runDirectWorker } from './direct-presenter.mjs';
+import { createLayerCompiler } from './retained-layers.mjs';
+import { createLayerDevice } from './layer-device.mjs';
 import { createHash } from 'node:crypto';
 import { adaptClient } from './adapt.mjs';
 import { discoveryResponse } from './discovery.mjs';
@@ -108,9 +110,15 @@ export async function startWorldHost({
               runDirectWorker +
               ')(self,' +
               createDirectDevice +
-              ',()=>(' +
+              ',layers=>(' +
               createHudPlayer +
               ')(' +
+              replayHud +
+              ',layers),device=>(' +
+              createLayerCompiler +
+              ')((' +
+              createLayerDevice +
+              ')(device),' +
               replayHud +
               '))',
       );

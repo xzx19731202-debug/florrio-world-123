@@ -43,6 +43,10 @@ export function createDirectRenderer(
     directEmptyClips: 0,
     directBatchCalls: 0,
     directSingleCalls: 0,
+    hudBitmapFrames: 0,
+    hudBitmapPixels: 0,
+    hudBitmapStreak: 0,
+    hudBitmapLongest: 0,
     hudTextBuilds: 0,
     hudTextHits: 0,
     damageTextHits: 0,
@@ -79,6 +83,12 @@ export function createDirectRenderer(
     c.hidden = true;
     hud.before(c);
   }
+  let resumeTick, lossTimer;
+  function unavailable(msg) {
+    stats.directError = msg;
+    stats.gpu = 'unavailable';
+    document.worldGraphicsError?.(msg);
+  }
   function init(local = false) {
     try {
       gpu = background && makeGpu(surface, stats, local);
@@ -90,16 +100,44 @@ export function createDirectRenderer(
       if (gpu?.remote)
         background = new OffscreenCanvas(ground.width, ground.height).getContext('2d');
       stats.directState = gpu ? 'ready' : 'unavailable';
-      stats.gpu = gpu ? 'direct' : 'fallback';
+      stats.gpu = gpu ? 'direct' : 'unavailable';
     } catch (err) {
       gpu = null;
       stats.directState = 'failed';
-      stats.gpu = 'fallback';
+      stats.gpu = 'unavailable';
       console.warn('Direct renderer initialization failed', err);
+    }
+    if (!gpu) unavailable('WebGL2 initialization failed');
+    else if (resumeTick) {
+      const tick = resumeTick;
+      resumeTick = null;
+      requestAnimationFrame(tick);
     }
   }
   function listen() {
+    surface.addEventListener('worldpresenterreset', () => {
+      stats.directState = 'lost';
+      stats.gpu = 'lost';
+      stats.directLosses++;
+      hudSender?.stop();
+      gpu?.stop?.();
+      gpu?.resetAtlas?.();
+      reset();
+    });
+    surface.addEventListener('worldpresenterready', () => {
+      if (!gpu) return;
+      stats.directState = 'ready';
+      stats.gpu = 'direct';
+    });
     surface.addEventListener('worldpresenterfailed', () => {
+      // A worker which owns the transferred canvas cannot replace it in
+      // place. Ask the host to retry once with a page-owned WebGL2 surface.
+      if (surface.gameLink) {
+        gpu = null;
+        stats.directState = 'lost';
+        surface.replaceWith();
+        return;
+      }
       const next = surface.cloneNode(false);
       surface.replaceWith(next);
       surface = next;
@@ -114,11 +152,19 @@ export function createDirectRenderer(
       e.preventDefault();
       stats.directLosses++;
       stats.directState = 'lost';
-      stats.gpu = 'fallback';
+      stats.gpu = 'lost';
       gpu = null;
+      if (document.worldGraphicsError)
+        lossTimer = setTimeout(() => {
+          if (!gpu) unavailable('WebGL2 context could not be restored');
+        }, 8000);
       show(false);
     });
-    surface.addEventListener('webglcontextrestored', () => init(true));
+    surface.addEventListener('webglcontextrestored', () => {
+      if (lossTimer) clearTimeout(lossTimer);
+      reset();
+      init(true);
+    });
   }
   listen();
   init();
@@ -339,6 +385,24 @@ export function createDirectRenderer(
   }
   function render(a, n, contexts, play, insideCell) {
     const u = runtime.HEAPU8;
+    // The WASM startup sequence also calls this entry point to allocate
+    // surfaces before synchronously asking for their dimensions.
+    if (!gpu || stats.motionState === 'restoring') {
+      if (
+        !last &&
+        (n < 15 ||
+          u[a] !== 17 ||
+          u[a + 1] ||
+          u[a + 2] ||
+          u[a + 3] ||
+          u[a + 4] ||
+          u[a + 5] !== 3 ||
+          u[a + 10] !== 3)
+      )
+        return false;
+      reset();
+      return true;
+    }
     if (
       !last ||
       u[a] !== 17 ||
@@ -356,7 +420,11 @@ export function createDirectRenderer(
     }
     const screen = contexts[0];
     const presenting = gpu?.ready() && !background.isContextLost?.();
-    const combined = presenting && gpu.remote;
+    if (!presenting) {
+      reset();
+      return true;
+    }
+    const combined = gpu.remote;
     if (combined) {
       if (!overlay || overlay.canvas.width !== hud.width || overlay.canvas.height !== hud.height) {
         const layer = new OffscreenCanvas(hud.width, hud.height);
@@ -369,11 +437,7 @@ export function createDirectRenderer(
     }
     try {
       let top = contexts[0];
-      if (!presenting) {
-        show(false);
-        stats.directFallback++;
-        play(a, first, 0, 0);
-      } else {
+      {
         const landscape = hud.dataset.fakeLandscape === 'true' ? 'true' : 'false';
         if (surface.dataset.fakeLandscape !== landscape)
           surface.dataset.fakeLandscape = ground.dataset.fakeLandscape = landscape;
@@ -502,7 +566,7 @@ export function createDirectRenderer(
         }
         if (last > p) play(a + p, last - p, 0, 0);
         if (active) gpu.flush();
-        if (presenting) gpu.end?.(!active);
+        gpu.end?.(!active);
       } finally {
         active = false;
       }
@@ -525,8 +589,15 @@ export function createDirectRenderer(
         if (primary && contexts[0] === primary) contexts[0] = primary.releasePaint();
       }
       if (combined) {
-        if (packet) gpu.overlay(null, packet, hudSender);
-        else gpu.overlay(overlay.canvas.transferToImageBitmap());
+        if (packet) {
+          stats.hudBitmapStreak = 0;
+          gpu.overlay(null, packet, hudSender);
+        } else {
+          stats.hudBitmapFrames++;
+          stats.hudBitmapPixels += overlay.canvas.width * overlay.canvas.height;
+          stats.hudBitmapLongest = Math.max(stats.hudBitmapLongest, ++stats.hudBitmapStreak);
+          gpu.overlay(overlay.canvas.transferToImageBitmap());
+        }
         gpu.finish();
       }
     } finally {
@@ -556,7 +627,23 @@ export function createDirectRenderer(
       stats.mode = 'direct';
     },
     schedule(tick) {
-      return visible && gpu?.schedule?.(tick);
+      if (!gpu) {
+        if (stats.directState === 'lost') resumeTick = tick;
+        return true;
+      }
+      if (gpu.remote && !gpu.ready()) {
+        const wait = () => {
+          if (!gpu) {
+            if (stats.directState === 'lost') resumeTick = tick;
+            return;
+          }
+          if (gpu.ready()) tick(performance.now());
+          else requestAnimationFrame(wait);
+        };
+        requestAnimationFrame(wait);
+        return true;
+      }
+      return visible && gpu.schedule?.(tick);
     },
     // A growing or fading web occasionally asks for a much larger native
     // path tile than the ones seeded for steady movement. Rasterize this

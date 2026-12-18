@@ -237,8 +237,10 @@ export function createPaintStack(ctx, stats) {
       f(61) !== 0 ||
       f(65) !== w ||
       f(69) !== h ||
-      Math.fround(current.a * w) !== width ||
-      Math.fround(current.d * h) !== height
+      // Logical viewport sizes round outward. A solid source can
+      // overfill the viewport but must never leave an uncovered row.
+      Math.fround(current.a * w) < width ||
+      Math.fround(current.d * h) < height
     )
       return false;
     save();

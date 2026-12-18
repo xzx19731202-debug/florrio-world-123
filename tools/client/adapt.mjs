@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { checkRenderCommands } from './render-commands.mjs';
 import { createDirectEntities } from './direct-entities.mjs';
 import { createHudSender, replayHud } from './hud-packet.mjs';
 import { createPaintStack } from './paint-stack.mjs';
@@ -248,7 +249,8 @@ const edits = [
     id: 'canvas-small-surface',
     before: 'S=d(),B=c(),M;B&4?',
     after: 'S=d(),B=c(),M,W=G>4&&worldSprites.acquire(I,S,B);if(W)M=W.canvas;else{B&4?',
-    purpose: 'Pool tiny texture handles only. The reserved HUD canvases may start at 1x1 before resize.',
+    purpose:
+      'Pool tiny texture handles only. The reserved HUD canvases may start at 1x1 before resize.',
   },
   {
     id: 'canvas-small-surface-fallback',
@@ -256,7 +258,8 @@ const edits = [
       'const W=M.getContext("2d",{storage:B&1?"discardable":"persistent",\r\nalpha:!!(B&2),willReadFrequently:!1});x[G]=W;',
     after:
       'W=M.getContext("2d",{storage:B&1?"discardable":"persistent",alpha:!!(B&2),willReadFrequently:!!(B===3&&I===S&&I>96&&I<=512&&worldDirect.pathTile(v,a-q-14,G))})}x[G]=W;',
-    purpose: 'Keep native surface lifetimes and isolate one-shot path masks on the direct renderer.',
+    purpose:
+      'Keep native surface lifetimes and isolate one-shot path masks on the direct renderer.',
   },
   {
     id: 'canvas-small-recycle',
@@ -297,13 +300,16 @@ const edits = [
   {
     id: 'canvas-path-construction',
     before: 'case 61:ma[d()]=new Path2D;break;',
-    after: 'case 61:{const id=d(),path=ma[id]=new Path2D;const n=P[a]===63?worldMobs.append(v,a-q,id,path):0;worldDirect.pathData(path,v,a-q,n);a+=n;break}',
-    purpose: 'Append consecutive native segments to a new Path2D after invalidating its old handle.',
+    after:
+      'case 61:{const id=d(),path=ma[id]=new Path2D;const n=P[a]===63?worldMobs.append(v,a-q,id,path):0;worldDirect.pathData(path,v,a-q,n);a+=n;break}',
+    purpose:
+      'Append consecutive native segments to a new Path2D after invalidating its old handle.',
   },
   {
     id: 'canvas-path-fades',
     before: 'case 25:if(worldSprites.enabled',
-    after: 'case 25:if(!combined&&P[a]===0&&P[a+8]===25&&P[a+17]===21&&P[a+25]===10){const n=worldMobs.fills(v,a-q-1,x[0],ma,worldCanvasCache.color);if(n){a+=n-1;break}}if(worldSprites.enabled',
+    after:
+      'case 25:if(!combined&&P[a]===0&&P[a+8]===25&&P[a+17]===21&&P[a+25]===10){const n=worldMobs.fills(v,a-q-1,x[0],ma,worldCanvasCache.color);if(n){a+=n-1;break}}if(worldSprites.enabled',
     purpose: 'Apply adjacent native path fills without repeating paint changes on the foreground.',
   },
   {
@@ -368,6 +374,7 @@ function partitionCanvas(source) {
     throw new Error('Unexpected canvas decoder layout');
   }
   const cases = before.slice(first + branch.length, last);
+  checkRenderCommands(cases, true);
   const args = '(F,a,b,ox,oy,P,$b,q,t,v,combined)';
   // Keep the cursor local even across nested worldPlay calls. Capturing
   // the readers' shared cursor builds a new closure context per command.
@@ -438,6 +445,7 @@ export function adaptClient({ source = readFileSync(snapshot) } = {}) {
     throw new Error(`Unsupported client build; expected ${buildHash} (${originalSha256})`);
   }
   let derived = bytes.toString('utf8');
+  checkRenderCommands(derived);
   const changes = [];
   function apply(edit) {
     const offset = derived.indexOf(edit.before);

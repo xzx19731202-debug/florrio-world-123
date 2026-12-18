@@ -190,7 +190,7 @@ export function replayHud(tape, primary, ui, assets) {
 
 // Rebuild each path once from the native little-endian records, including
 // the direction bit of arcs. The resulting path stays local to this worker.
-export function createHudPlayer(replay) {
+export function createHudPlayer(replay, layers) {
   let primary, ui;
   const assets = [];
   const strips = new Map();
@@ -240,6 +240,7 @@ export function createHudPlayer(replay) {
           throw Error('Unknown native HUD path command');
       }
     }
+    layers?.pathInfo(t, bytes);
     return t;
   }
   function apply(packet) {
@@ -264,6 +265,8 @@ export function createHudPlayer(replay) {
       }
     },
     renderStrip(w, h, packet) {
+      apply(packet);
+      if (layers?.render(w, h, packet, assets, true)) return null;
       // Match the atlas upload exactly. Asking WebGL for a partial
       // ImageBitmap crop can cause a synchronous driver readback.
       const key = w * 1024 + h;
@@ -277,12 +280,13 @@ export function createHudPlayer(replay) {
       if (!brush || brush.isContextLost?.()) brush = new OffscreenCanvas(w, h).getContext('2d');
       if (!brush || brush.isContextLost?.()) throw Error('Vector strip context lost');
       strips.set(key, brush);
-      apply(packet);
       brush.beginPath();
       replay(packet, brush, brush, assets);
       return brush.canvas.transferToImageBitmap();
     },
     render(w, h, packet) {
+      apply(packet);
+      if (layers?.render(w, h, packet, assets, false)) return null;
       if (!primary || primary.canvas.width !== w || primary.canvas.height !== h) {
         if (primary) {
           primary.canvas.width = ui.canvas.width = 0;
@@ -292,7 +296,6 @@ export function createHudPlayer(replay) {
       }
       if (!primary || !ui || primary.isContextLost?.() || ui.isContextLost?.())
         throw Error('HUD context lost');
-      apply(packet);
       primary.beginPath();
       ui.beginPath();
       replay(packet, primary, ui, assets);
@@ -359,8 +362,9 @@ export function createHudSender(stats, replay, paths = new WeakMap()) {
       0;
   // A resize, a readback or a pathological group can occur at any point
   // in the stream. Drain both targets before the unsupported operation.
-  function abort() {
+  function abort(reason = 'state') {
     if (!active) return;
+    stats.hudRejectReason = reason;
     active = false;
     stats.hudReject++;
     // Full-screen transitions can need a readback or a large mutable
@@ -378,7 +382,7 @@ export function createHudSender(stats, replay, paths = new WeakMap()) {
     if (!src) return;
     const item = refs.get(src);
     if (!item) return;
-    if (active && item.at === frame) abort();
+    if (active && item.at === frame) abort('sourceChanged');
     if (records[item.id] === item) evict(item);
     refs.delete(src);
   }
@@ -556,7 +560,7 @@ export function createHudSender(stats, replay, paths = new WeakMap()) {
     let raw, identity;
     function head(tag) {
       if (!active || i > data.length - 14 || (off && !clean && tag > 4 && tag < 27 && tag !== 10)) {
-        abort();
+        abort(i > data.length - 14 ? 'capacity' : 'uncleared');
         return false;
       }
       data[i++] = tag + off;
@@ -706,7 +710,7 @@ export function createHudSender(stats, replay, paths = new WeakMap()) {
       fill(p, k) {
         if (p) {
           let j = alloc(p);
-          if (j === -2) abort();
+          if (j === -2) abort('path');
           if (!head(21)) return raw.fill(p, k);
           data[i++] = j;
           data[i++] = +(k === 'evenodd');
@@ -715,7 +719,7 @@ export function createHudSender(stats, replay, paths = new WeakMap()) {
       stroke(p) {
         if (p) {
           let j = alloc(p);
-          if (j === -2) abort();
+          if (j === -2) abort('path');
           if (!head(22)) return raw.stroke(p);
           data[i++] = j;
         } else if (!head(17)) raw.stroke();
@@ -723,7 +727,7 @@ export function createHudSender(stats, replay, paths = new WeakMap()) {
       clip(p) {
         if (p) {
           let j = alloc(p);
-          if (j === -2) abort();
+          if (j === -2) abort('path');
           if (!head(23)) return raw.clip(p);
           data[i++] = j;
         } else if (!head(18)) raw.clip();
@@ -743,7 +747,7 @@ export function createHudSender(stats, replay, paths = new WeakMap()) {
       damagePair(src, w, h, x, y, dw, dh) {
         if (!active || (off && !clean)) return false;
         const id = alloc(src);
-        if (id === -2) abort();
+        if (id === -2) abort('image');
         if (!head(41)) return false;
         data[i++] = id;
         data[i++] = w;
@@ -757,7 +761,7 @@ export function createHudSender(stats, replay, paths = new WeakMap()) {
       },
       drawImage(src, a, b, c, d, e, f, g, h) {
         const id = src === small.canvas && !off && clean ? -1 : alloc(src);
-        if (id === -2) abort();
+        if (id === -2) abort('image');
         if (!head(h !== undefined ? 26 : d !== undefined ? 25 : 24)) {
           if (h !== undefined) return raw.drawImage(src, a, b, c, d, e, f, g, h);
           if (d !== undefined) return raw.drawImage(src, a, b, c, d);
@@ -792,7 +796,7 @@ export function createHudSender(stats, replay, paths = new WeakMap()) {
       'isContextLost',
     ])
       x[name] = function () {
-        abort();
+        abort(name);
         return raw[name](...arguments);
       };
     for (let j = 0; j < names.length; j++) {
@@ -803,7 +807,7 @@ export function createHudSender(stats, replay, paths = new WeakMap()) {
           return raw[k];
         },
         set(v) {
-          if (typeof v === 'object' || v === undefined) abort();
+          if (typeof v === 'object' || v === undefined) abort(k);
           if (!head(27 + j)) {
             raw[k] = v;
             return;
@@ -886,7 +890,8 @@ export function createHudSender(stats, replay, paths = new WeakMap()) {
     },
     end() {
       if (!active) return;
-      if (!clean || !first.balancedHud() || (second && !second.balancedHud())) return abort();
+      if (!clean || !first.balancedHud() || (second && !second.balancedHud()))
+        return abort('unbalanced');
       active = false;
       first.detachHud(true);
       second?.detachHud(true);

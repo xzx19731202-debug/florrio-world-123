@@ -60,13 +60,23 @@ export function createMotionPresenter(canvas, stats, local) {
     stats.motionStreamBytes += capacity;
     return new ArrayBuffer(capacity);
   }
+  // The first substantial atlas run is kept on both sides of the ordered
+  // channel. Independent images and later runs keep their own streaming VAO.
+  let retained = false,
+    previous,
+    previousSize = 0,
+    previousSerial = 0,
+    streamUntil = 0;
+  stats.motionDynamicFrames = 0;
+  stats.motionDeltaBytes = stats.motionDeltaSaved = stats.motionDeltaFrames = 0;
   let effects,
     nextSweep = 0;
   stats.motionSheetBuilds = stats.motionSheetHits = stats.motionSheetEvictions = 0;
   let live = false,
     closed = false,
     frame,
-    serial = 0;
+    serial = 0,
+    epoch = 1;
   let callback,
     watchdog,
     lastScale = 0,
@@ -120,6 +130,9 @@ export function createMotionPresenter(canvas, stats, local) {
       return;
     }
     requestAnimationFrame(gameFrame);
+    // A pending native update owns resources allocated in that update.
+    // Keep its rAF request queued until both ends have reset the atlas.
+    if (!live && !closed) return;
     const now = performance.now();
     due = time + period;
     if (time < guardUntil && fastRefreshes >= 6 && now < due - 0.3)
@@ -134,7 +147,10 @@ export function createMotionPresenter(canvas, stats, local) {
     const tick = callback;
     callback = null;
     clearTimeout(watchdog);
-    requestAnimationFrame(tick);
+    requestAnimationFrame(function wait(time) {
+      if (!live && !closed) requestAnimationFrame(wait);
+      else tick(time);
+    });
   }
   stats.motionState = 'starting';
   stats.motionFrames = stats.motionFresh = stats.motionMissed = stats.motionInterpolated = 0;
@@ -166,9 +182,18 @@ export function createMotionPresenter(canvas, stats, local) {
     if (data.hudBuffer) hudSender?.recycle(data.hudBuffer);
     if (data.hudReady) readyHud = true;
     if (data.error) return fail(data.error);
+    if (data.suspended) {
+      live = readyHud = false;
+      stats.motionState = 'restoring';
+      canvas.dispatchEvent(new Event('worldpresenterreset'));
+      worker.postMessage({ resume: true, epoch: ++epoch });
+      return;
+    }
     if (data.ready) {
+      retained = !!data.retained;
       live = true;
       stats.motionState = 'ready';
+      if (data.restored) canvas.dispatchEvent(new Event('worldpresenterready'));
     }
     if (data.done) {
       stats.motionCompleted = data.done;
@@ -349,6 +374,7 @@ export function createMotionPresenter(canvas, stats, local) {
         y,
         z,
         serial: ++serial,
+        epoch,
         ops: [],
         transfer: [],
       };
@@ -401,6 +427,47 @@ export function createMotionPresenter(canvas, stats, local) {
       frame.ops.push({ x, y, w, h, map: capture(image, left, top, w, h, consume) });
     },
     draw(v, n, src, _keys, consume = false) {
+      if (retained && !src && n >= 32 && n <= 8192 && previousSerial !== serial && !frame.dynamic) {
+        const size = n * 12;
+        if (serial >= streamUntil) {
+          if (!previous || previous.length < size) {
+            previous = new Float32Array(2 ** Math.ceil(Math.log2(size)));
+            previousSize = previousSerial = 0;
+          }
+          let first = 0,
+            last = size;
+          const common = Math.min(previousSize, size);
+          while (first < common && v[first] === previous[first]) first++;
+          if (previousSize === size)
+            while (last > first && v[last - 1] === previous[last - 1]) last--;
+          const bytes = (last - first) * 4;
+          // If nearly everything changes, rotate streamed buffers rather
+          // than comparing and shadowing the same moving run every frame.
+          if (previousSerial && size >= 3072 && last - first > size * 0.95) {
+            streamUntil = serial + 24;
+            previousSerial = previousSize = 0;
+          } else {
+            let verts;
+            if (bytes) {
+              const buf = takeStream(bytes);
+              verts = new Float32Array(buf, 0, last - first);
+              verts.set(v.subarray(first, last));
+              previous.set(verts, first);
+              frame.transfer.push(buf);
+            }
+            frame.ops.push({ n, verts, baseSerial: previousSerial, offset: first });
+            previousSize = size;
+            previousSerial = serial;
+            stats.motionDeltaBytes += bytes;
+            stats.motionDeltaSaved += size * 4 - bytes;
+            if (bytes !== size * 4) stats.motionDeltaFrames++;
+            return;
+          }
+        }
+        frame.dynamic = true;
+        stats.motionDynamicFrames++;
+        // Seed a fresh base after the streaming interval.
+      }
       const buf = takeStream(n * 48);
       const verts = new Float32Array(buf, 0, n * 12);
       verts.set(v.subarray(0, n * 12));
@@ -433,6 +500,8 @@ export function createMotionPresenter(canvas, stats, local) {
       stats.motionPackets++;
     },
     stop() {
+      previous = null;
+      previousSize = previousSerial = streamUntil = 0;
       batches.clear();
       if (alarm) clearTimeout(alarm);
       alarm = guardUntil = fastRefreshes = 0;
@@ -440,14 +509,18 @@ export function createMotionPresenter(canvas, stats, local) {
       effects = null;
       surfaces.free.length = strips.free.length = 0;
       surfaces.pixels = strips.pixels = 0;
-      if (live) worker.postMessage({ stop: true });
+      if (live) worker.postMessage({ stop: true, epoch: ++epoch });
       resume();
     },
   };
 }
 
 // The producer owns the game clock. Submit each complete scene and HUD in order.
-export function runDirectWorker(scope, createDevice, makeHud) {
+export function runDirectWorker(scope, createDevice, makeHud, makeLayers) {
+  let layers,
+    retainedSerial = 0,
+    retainedSize = 0,
+    epoch = 1;
   let hudPlayer, stripPlayer;
   let send = scope.postMessage.bind(scope);
   let front, display, device, canvas;
@@ -499,6 +572,7 @@ export function runDirectWorker(scope, createDevice, makeHud) {
   }
   function compose(f) {
     device.begin(f.w, f.h, f.x, f.y, f.z);
+    layers?.begin();
     device.background(f.ground, f.w, f.h, false, f.terrain);
     if (f.terrain?.updates) {
       for (const piece of f.terrain.updates) piece.map.close();
@@ -511,20 +585,39 @@ export function runDirectWorker(scope, createDevice, makeHud) {
     for (const op of f.ops) {
       if (op.vector) {
         const stripImage = stripPlayer.renderStrip(op.w, op.h, op.vector);
-        try {
-          device.upload(0, 1792, op.w, op.h, stripImage);
-        } finally {
-          stripImage.close();
-        }
+        if (stripImage)
+          try {
+            device.upload(0, 1792, op.w, op.h, stripImage);
+          } finally {
+            stripImage.close();
+          }
       }
       if (op.map) {
         device.upload(op.x, op.y, op.w, op.h, op.map);
       }
       if (!op.n) continue;
-      device.draw(op.verts, op.n, op.src, true);
+      if (op.offset !== undefined) {
+        const end = op.offset + (op.verts?.length ?? 0),
+          size = op.n * 12;
+        if (
+          !Number.isInteger(op.offset) ||
+          op.offset < 0 ||
+          end > size ||
+          size > 8192 * 12 ||
+          (op.baseSerial
+            ? op.baseSerial !== retainedSerial ||
+              op.offset > retainedSize ||
+              (size > retainedSize && end !== size)
+            : op.offset !== 0 || end !== size)
+        )
+          throw Error('Missing WebGL instance base');
+        retainedSerial = f.serial;
+        retainedSize = size;
+      }
+      device.draw(op.verts, op.n, op.src, true, false, op.offset);
     }
     if (f.hud) f.overlay = hudPlayer.render(f.w, f.h, f.hud);
-    device.background(f.overlay, f.w, f.h, true);
+    if (f.overlay || !f.hud) device.background(f.overlay, f.w, f.h, true);
     if (f.overlay) {
       f.overlay.close();
       f.overlay = null;
@@ -572,6 +665,7 @@ export function runDirectWorker(scope, createDevice, makeHud) {
       send({
         telemetry: {
           ...device.imageStats,
+          ...layers?.stats,
           motionFrames: frames,
           motionFresh: frames,
           motionMissed: missed,
@@ -587,6 +681,41 @@ export function runDirectWorker(scope, createDevice, makeHud) {
     release(f);
   }
 
+  let waiting = false,
+    lost = false,
+    fontReady = false,
+    timeout;
+  function enableHud() {
+    if (!device || !fontReady || lost || waiting) return;
+    hudPlayer = makeHud(layers);
+    stripPlayer = makeHud(layers);
+    send({ hudReady: true });
+  }
+  function initialize(restored) {
+    if (lost || waiting) return;
+    if (timeout) clearTimeout(timeout);
+    try {
+      device = createDevice(canvas, 3072);
+      if (!device || !scope.requestAnimationFrame) throw Error('WebGL2 unavailable');
+      if (makeLayers) layers = makeLayers(device);
+      enableHud();
+      send({ ready: true, retained: !!device.gl, restored });
+    } catch (error) {
+      send({ error: String(error) });
+    }
+  }
+  function suspend(e) {
+    e.preventDefault();
+    if (lost) return;
+    lost = waiting = true;
+    hudPlayer?.stop();
+    stripPlayer?.stop();
+    while (readyImages.length) readyImages.pop().image.close();
+    hudPlayer = stripPlayer = layers = device = null;
+    retainedSerial = retainedSize = prev = since = rateStart = 0;
+    send({ suspended: true });
+    timeout = setTimeout(() => send({ error: 'WebGL2 restore timeout' }), 8000);
+  }
   scope.onmessage = ({ data: p }) => {
     if (p.link) {
       p.link.onmessage = scope.onmessage;
@@ -601,27 +730,57 @@ export function runDirectWorker(scope, createDevice, makeHud) {
         face
           .load()
           .then(() => {
-            hudPlayer = makeHud();
-            stripPlayer = makeHud();
-            send({ hudReady: true });
+            fontReady = true;
+            enableHud();
           })
           .catch(() => {});
       }
       front = p.canvas;
       display = front.getContext?.('bitmaprenderer');
       canvas = display ? new OffscreenCanvas(front.width, front.height) : front;
-      canvas.addEventListener('webglcontextlost', () => send({ error: 'lost context' }));
-      device = createDevice(canvas, 3072);
-      send(
-        device && scope.requestAnimationFrame ? { ready: true } : { error: 'WebGL2 unavailable' },
-      );
+      canvas.addEventListener('webglcontextlost', suspend);
+      canvas.addEventListener('webglcontextrestored', () => {
+        if (!lost) return;
+        lost = false;
+        initialize(true);
+      });
+      initialize(false);
+    } else if (p.resume) {
+      if (!waiting || p.epoch <= epoch) return;
+      epoch = p.epoch;
+      waiting = false;
+      initialize(true);
     } else if (p.stop) {
+      if (p.epoch !== undefined && p.epoch <= epoch) return;
+      epoch = p.epoch ?? epoch + 1;
+      retainedSerial = retainedSize = 0;
       hudPlayer?.stop();
       stripPlayer?.stop();
+      layers?.stop();
       while (readyImages.length) readyImages.pop().image.close();
-      device.releaseImages?.();
+      device?.releaseImages?.();
       prev = 0;
       rateStart = since = 0;
-    } else submitGameFrame(p);
+    } else {
+      if (
+        lost ||
+        waiting ||
+        device?.gl?.isContextLost?.() ||
+        (p.epoch !== undefined && p.epoch !== epoch)
+      ) {
+        // A queued transfer from a retired world must never rebind a slot.
+        for (const change of p.hud?.changes ?? []) change.bitmap?.close();
+        release(p);
+        if (p.epoch > epoch) send({ error: 'Missing world reset' });
+        return;
+      }
+      try {
+        submitGameFrame(p);
+      } catch (err) {
+        // transferToImageBitmap may observe device loss before its event.
+        if (device?.gl?.isContextLost?.()) release(p);
+        else send({ error: String(err) });
+      }
+    }
   };
 }

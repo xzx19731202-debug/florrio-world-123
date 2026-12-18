@@ -543,6 +543,85 @@ test('a late zoom refresh can consume one real game request and ignores the matc
   assert.equal(timers.size, 0);
 });
 
+test('restoring the device waits for both the producer and a fresh WebGL context', () => {
+  for (const ackFirst of [true, false]) {
+    const listeners = {},
+      sent = [];
+    let calls = 0;
+    const scope = { postMessage: (m) => sent.push(m), performance, requestAnimationFrame() {} };
+    runDirectWorker(scope, () => {
+      calls++;
+      return { gl: {} };
+    });
+    const send = (data) => scope.onmessage({ data });
+    send({
+      canvas: { width: 20, height: 10, addEventListener: (key, fn) => (listeners[key] = fn) },
+    });
+    assert.equal(sent[0].ready, true);
+    listeners.webglcontextlost({ preventDefault() {} });
+    assert.equal(sent.at(-1).suspended, true);
+    const resume = () => send({ resume: true, epoch: 2 });
+    const restore = () => listeners.webglcontextrestored();
+    (ackFirst ? resume : restore)();
+    assert.equal(calls, 1);
+    (ackFirst ? restore : resume)();
+    assert.equal(calls, 2);
+    assert.equal(sent.at(-1).restored, true);
+    resume();
+    assert.equal(calls, 2);
+  }
+});
+test('retained batches transfer only changed ranges and reset with their world', (t) => {
+  const { canvas, stats, packets } = uploadContext(t);
+  const link = (canvas.gameLink = {
+    postMessage(data, transfer) {
+      if (data.ops || data.stop) packets.push(structuredClone(data, { transfer }));
+    },
+  });
+  const d = createMotionPresenter(canvas, stats, () => assert.fail());
+  link.onmessage({ data: { ready: true, retained: true } });
+  const v = Float32Array.from({ length: 64 * 12 }, (_, i) => i / 4);
+  const gpu = new Float32Array(v.length);
+  const r = rig(undefined, {
+    draw(values, count, src, immutable, consume, offset) {
+      if (values) gpu.set(values, offset);
+    },
+  });
+  function send(n) {
+    d.begin(100, 90, 1, 0, 1);
+    d.draw(v, n);
+    d.finish();
+    const f = packets.shift();
+    r.send(f);
+    assert.deepEqual(gpu.subarray(0, n * 12), v.subarray(0, n * 12));
+    return f.ops[0];
+  }
+  assert.equal(send(50).baseSerial, 0);
+  v[17] = -5;
+  const patch = send(50);
+  assert.equal(patch.baseSerial, 1);
+  assert.equal(patch.offset, 17);
+  assert.equal(patch.verts.length, 1);
+  assert.equal(send(50).verts, undefined);
+  assert.equal(send(45).verts, undefined);
+  assert.equal(send(64).offset, 45 * 12);
+  assert.ok(stats.motionDeltaSaved > 5000);
+  d.stop();
+  r.send(packets.shift());
+  gpu.fill(0);
+  const first = send(64);
+  assert.equal(first.offset, 0);
+  assert.equal(first.baseSerial, 0);
+  const old = r.packet(7, 0, 1);
+  old.epoch = 1;
+  r.send(old);
+  assert.equal(old.ground.closed, 1);
+  assert.deepEqual(gpu, v);
+  const broken = r.packet(8, 0, 1);
+  Object.assign(broken.ops[0], { offset: 0, baseSerial: 1 });
+  r.send(broken);
+  assert.match(r.events.at(-1).error, /Missing WebGL instance base/);
+});
 test('a full pool of tiny batches retains a returned dense stream for the next frame', (t) => {
   const { canvas, stats, packets } = uploadContext(t);
   const link = (canvas.gameLink = {

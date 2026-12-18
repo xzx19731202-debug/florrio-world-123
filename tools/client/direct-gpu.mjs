@@ -1303,6 +1303,11 @@ export function createDirectGpu(
     overlay: device.overlay,
     resize: device.resize,
     schedule: device.schedule,
+    resetAtlas() {
+      // CPU bitmaps are still live. Only their GPU coordinates expired.
+      for (const page of pages) page.generation++;
+      for (const page of large) page.generation++;
+    },
     stop() {
       masks.length = maskTimes.length = 0;
       resident = null;

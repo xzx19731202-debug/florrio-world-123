@@ -182,14 +182,15 @@ test('nested, tinted, stale, unsupported and cold poses retain the native path',
   a.open();
   assert.equal(a.hit(), 0);
 });
-test('a lost GPU replays pending leaves on Canvas and can recover', () => {
+test('a lost GPU suspends pending frames without Canvas replays and can recover', () => {
   const a = setup();
   a.open();
   a.hit();
   const surface = a.layers[1];
   surface.events.webglcontextlost({ preventDefault() {} });
   a.render();
-  assert.ok(a.draws.includes('tile'));
+  assert.deepEqual(a.draws, []);
+  assert.equal(a.stats.gpu, 'lost');
   assert.equal(a.stats.directFrames, 0);
   surface.events.webglcontextrestored();
   a.open();

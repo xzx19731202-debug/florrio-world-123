@@ -190,6 +190,7 @@ export function createDirectDevice(canvas, size = 2048) {
   }
   // The screen quad is immutable between resizes. Keep it out of the
   // per-frame instance stream, and rotate the latter while the GPU reads it.
+  let persistent;
   const streams = [makeStream(limit * 48)];
   if (size > 2048) streams.push(makeStream(limit * 48), makeStream(limit * 48));
   let cursor = 0,
@@ -281,6 +282,15 @@ export function createDirectDevice(canvas, size = 2048) {
   // Shape, texture coordinates, velocity and correction stay immutable.
   // Separate VAOs let interleaved draws stream without overwriting it.
   return {
+    gl,
+    atlas,
+    restore() {
+      gl.useProgram(program);
+      bindStream(streams[cursor]);
+      gl.bindTexture(gl.TEXTURE_2D, atlas);
+      gl.viewport(0, 0, canvas.width, canvas.height);
+      gl.uniform2f(texel, 1 / size, 1 / size);
+    },
     ready: () =>
       !gl.isContextLost() &&
       gl.drawingBufferWidth === canvas.width &&
@@ -360,7 +370,15 @@ export function createDirectDevice(canvas, size = 2048) {
       while (extra.length) gl.deleteTexture(extra.pop().texture);
       extraPixels = 0;
     },
-    draw(vertices, count, src, immutable = false) {
+    draw(vertices, count, src, immutable = false, _consume, offset) {
+      if (offset !== undefined) {
+        if (!persistent) persistent = makeStream(limit * 48);
+        else bindStream(persistent);
+        if (vertices) gl.bufferSubData(gl.ARRAY_BUFFER, offset * 4, vertices);
+        gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, count);
+        bindStream(streams[cursor]);
+        return;
+      }
       if (src) {
         const slot = immutable ? imageSlot(src) : transfer;
         if (immutable && slot.bitmap === src) imageHits++;
